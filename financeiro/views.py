@@ -7,6 +7,7 @@ from functools import wraps
 
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
+from django.core import signing
 from django.http import Http404, HttpRequest, HttpResponse, HttpResponseForbidden
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -14,6 +15,7 @@ from django.utils import timezone
 from django.utils.formats import number_format
 from django.views.decorators.http import require_http_methods
 
+from .categoria_models import CategoriaContaPagar
 from .fechamento import AvisoFechamento, aviso_fechamento, mes_pendente
 from .models import (
     ContaFinanceira,
@@ -39,6 +41,7 @@ from .services import (
     criar_conta_financeira,
     criar_conta_pagar,
     criar_conta_pagar_de_compra,
+    criar_contas_pagar_recorrentes,
     estornar_lancamento,
     estornar_pagamento_conta_pagar,
     liquidar_cartao,
@@ -46,6 +49,7 @@ from .services import (
     listar_pedidos_elegiveis_conta_pagar,
     pagar_conta_pagar,
     periodo_mensal,
+    preview_contas_pagar_recorrentes,
     previsualizar_fechamento,
     reabrir_fechamento_mensal,
     registrar_aporte,
@@ -471,6 +475,47 @@ def cartao_liquidacao(request: HttpRequest) -> HttpResponse:
     return render(request, 'financeiro/cartao_form.html', context, status=status)
 
 
+def _conta_pagar_recorrente(request: HttpRequest, context: dict) -> HttpResponse:
+    fields = {
+        'description': context['descricao'],
+        'category': context['categoria'],
+        'amount': context['valor'],
+        'first_due_date': context['data_vencimento'],
+        'contract_end_date': context['fim_contrato'],
+        'reason': context['motivo'],
+        'idempotency_key': context['chave_idempotencia'],
+    }
+    signature_data = {'actor': request.user.pk, **fields}
+    salt = 'financeiro.contas-pagar-recorrentes'
+    if request.POST.get('operacao') == 'confirmar_recorrencia':
+        try:
+            signed = signing.loads(request.POST.get('assinatura_recorrencia', ''), salt=salt)
+        except signing.BadSignature as error:
+            raise FinanceOperationError('Revise os vencimentos antes de confirmar.') from error
+        if signed != signature_data:
+            raise FinanceOperationError('Os dados mudaram. Revise os vencimentos novamente.')
+        result = criar_contas_pagar_recorrentes(actor=request.user, **fields)
+        messages.success(
+            request,
+            f'{result.contas.count()} contas mensais registradas.'
+            if result.created else 'As contas mensais já estavam registradas.',
+        )
+        return redirect('financeiro:painel')
+
+    preview = preview_contas_pagar_recorrentes(
+        first_due_date=fields['first_due_date'],
+        contract_end_date=fields['contract_end_date'],
+        amount=fields['amount'],
+    )
+    context.update({
+        'previsao_recorrencia': preview.datas,
+        'valor_mensal': preview.valor,
+        'valor_contrato': preview.valor * len(preview.datas),
+        'assinatura_recorrencia': signing.dumps(signature_data, salt=salt),
+    })
+    return render(request, 'financeiro/conta_pagar_form.html', context)
+
+
 @gerente_required
 @require_http_methods(['GET', 'POST'])
 @requer_fechamento_em_dia
@@ -486,9 +531,15 @@ def conta_pagar_nova(request: HttpRequest) -> HttpResponse:
             'data_vencimento', date.today().isoformat(),
         ),
         'motivo': request.POST.get('motivo', ''),
+        'frequencia': request.POST.get('frequencia', 'avulsa'),
+        'fim_contrato': request.POST.get('fim_contrato', ''),
+        'chave_categoria': uuid.uuid4().hex,
+        'categorias_conta': CategoriaContaPagar.objects.values_list('nome', flat=True),
     }
     if request.method == 'POST':
         try:
+            if context['frequencia'] == 'mensal':
+                return _conta_pagar_recorrente(request, context)
             result = criar_conta_pagar(
                 actor=request.user,
                 description=context['descricao'],

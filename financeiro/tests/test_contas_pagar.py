@@ -52,6 +52,62 @@ class ContasPagarServiceTests(TestCase):
         self.assertEqual(missing_services, [], f'Serviços ausentes: {missing_services}')
         return financeiro_models, financeiro_services
 
+    def test_preview_recorrencia_ajusta_mes_curto_e_inclui_mes_final(self):
+        """Given dia 31; When preview; Then each month is included and clamped."""
+        self._api()
+        preview = financeiro_services.preview_contas_pagar_recorrentes(
+            first_due_date=date(2026, 1, 31),
+            contract_end_date=date(2026, 3, 15),
+            amount='1000.00',
+        )
+        self.assertEqual(
+            preview.datas,
+            (date(2026, 1, 31), date(2026, 2, 28)),
+        )
+        self.assertEqual(preview.valor, Decimal('1000.00'))
+
+    def test_preview_recorrencia_inclui_dezembro_e_ajusta_janeiro(self):
+        preview = financeiro_services.preview_contas_pagar_recorrentes(
+            first_due_date=date(2026, 12, 31),
+            contract_end_date=date(2027, 2, 28),
+            amount='10.00',
+        )
+        self.assertEqual(
+            preview.datas,
+            (date(2026, 12, 31), date(2027, 1, 31), date(2027, 2, 28)),
+        )
+
+    def test_criacao_recorrente_gera_contas_independentes_e_replay_idempotente(self):
+        """Given contrato; When created twice; Then rows/payments remain independent."""
+        self._api()
+        kwargs = {
+            'actor': self.manager,
+            'description': 'Aluguel loja',
+            'category': 'Fixo',
+            'amount': '1000.00',
+            'first_due_date': date(2026, 1, 31),
+            'contract_end_date': date(2026, 3, 15),
+            'reason': 'Contrato anual',
+            'idempotency_key': 'recorrencia-aluguel-2026',
+        }
+        first = financeiro_services.criar_contas_pagar_recorrentes(**kwargs)
+        replay = financeiro_services.criar_contas_pagar_recorrentes(**kwargs)
+        self.assertTrue(first.created)
+        self.assertFalse(replay.created)
+        self.assertEqual(first.contrato.pk, replay.contrato.pk)
+        self.assertEqual(first.contas.count(), 2)
+        self.assertEqual(
+            list(first.contas.values_list('data_vencimento', flat=True)),
+            [date(2026, 1, 31), date(2026, 2, 28)],
+        )
+        self.assertEqual(first.contas.values('valor').distinct().count(), 1)
+        self.assertEqual(
+            financeiro_models.EventoAuditoriaFinanceiro.objects.filter(
+                acao='CRIAR_CONTAS_PAGAR_RECORRENTES',
+            ).count(),
+            1,
+        )
+
     def _purchase(self):
         category = Categoria.objects.create(titulo='Categoria compra a pagar')
         supplier = Fornecedor.objects.create(

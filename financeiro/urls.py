@@ -1,6 +1,7 @@
 from django.urls import path
 
 from . import views
+from .categoria_endpoints import cadastrar_categoria_conta_pagar
 
 app_name = 'financeiro'
 
@@ -19,6 +20,7 @@ urlpatterns = [
     path('estornos/<int:pk>/', views.estorno, name='estorno'),
     path('recebimentos/pix/', views.pix_confirmacao, name='pix_confirmacao'),
     path('recebimentos/cartao/', views.cartao_liquidacao, name='cartao_liquidacao'),
+    path('contas-pagar/categorias/nova/', cadastrar_categoria_conta_pagar, name='categoria_conta_nova'),
     path('contas-pagar/nova/', views.conta_pagar_nova, name='conta_pagar_nova'),
     path('contas-pagar/compras/', views.conta_pagar_compra, name='conta_pagar_compra'),
     path(

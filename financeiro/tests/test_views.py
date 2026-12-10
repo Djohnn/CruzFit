@@ -1,5 +1,6 @@
-from datetime import date
+from datetime import UTC, date, datetime
 from decimal import Decimal
+from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.test import TestCase
@@ -30,10 +31,12 @@ from vendas.services import registrar_venda
 
 User = get_user_model()
 CUTOVER = date(2026, 11, 6)
+NOVEMBER_OPERATION_TIME = datetime(2026, 11, 15, 15, tzinfo=UTC)
 
 
 class FinanceViewTests(TestCase):
     def setUp(self):
+        self.enterContext(patch('django.utils.timezone.now', return_value=NOVEMBER_OPERATION_TIME))
         self.manager = User.objects.create_user(
             username='gerente-view-financeiro', password='senha', cargo='G',
         )
@@ -270,6 +273,7 @@ class FinanceViewTests(TestCase):
 
 class ContaPagarViewTests(TestCase):
     def setUp(self):
+        self.enterContext(patch('django.utils.timezone.now', return_value=NOVEMBER_OPERATION_TIME))
         self.manager = User.objects.create_user(
             username='gerente-view-contas-pagar', password='senha', cargo='G',
         )
@@ -284,6 +288,50 @@ class ContaPagarViewTests(TestCase):
             reason='Conta para interface contas a pagar',
             idempotency_key='conta-view-contas-pagar',
         ).conta
+
+    @patch('financeiro.views.mes_pendente', return_value=None)
+    def test_recurring_payable_reviews_twelve_dates_and_confirms_once(self, _pending):
+        self.client.force_login(self.manager)
+        url = reverse('financeiro:conta_pagar_nova')
+        category = self.client.post(reverse('financeiro:categoria_conta_nova'), {
+            'nome': 'Imposto',
+            'chave_idempotencia': 'categoria-imposto-interface',
+        })
+        self.assertEqual(category.status_code, 201)
+        self.assertContains(self.client.get(url), '<option value="Imposto">Imposto</option>', html=True)
+        payload = {
+            'descricao': 'Aluguel da loja',
+            'categoria': 'Aluguel',
+            'valor': '1.000,00',
+            'data_vencimento': '2026-12-31',
+            'fim_contrato': '2027-11-30',
+            'frequencia': 'mensal',
+            'motivo': 'Contrato de 12 meses',
+            'chave_idempotencia': 'aluguel-interface-12-meses',
+        }
+        preview = self.client.post(url, payload)
+        self.assertContains(preview, '28/02/2027')
+        self.assertFalse(ContaPagar.objects.exists())
+        confirm = {
+            **payload, 'operacao': 'confirmar_recorrencia',
+            'assinatura_recorrencia': preview.context['assinatura_recorrencia'],
+        }
+        self.assertContains(self.client.post(url, {**confirm, 'valor': '10,00'}), 'Os dados mudaram', status_code=400)
+        for _ in range(2):
+            self.assertRedirects(self.client.post(url, confirm), reverse('financeiro:painel'))
+        accounts = ContaPagar.objects.filter(valor=Decimal('1000.00')).order_by('data_vencimento')
+        self.assertEqual(accounts.count(), 12)
+        registrar_aporte(
+            actor=self.manager, account=self.account, amount='500.00',
+            movement_date='2026-12-01', reason='Cobrir aluguel', idempotency_key='aporte-para-aluguel',
+        )
+        payment = self.client.post(reverse('financeiro:conta_pagar_pagamento', args=[accounts[0].pk]), {
+            'conta_id': self.account.pk, 'valor': '1.000,00', 'data_pagamento': '2026-12-31',
+            'motivo': 'Aluguel de dezembro', 'chave_idempotencia': 'pagar-aluguel-dezembro',
+        })
+        self.assertEqual(payment.status_code, 302)
+        self.assertEqual(accounts.filter(situacao=ContaPagar.Situacao.PAGA).count(), 1)
+        self.assertEqual(accounts.filter(situacao=ContaPagar.Situacao.ABERTA).count(), 11)
 
     def _create_purchase(self):
         category = Categoria.objects.create(titulo='Categoria compra view')

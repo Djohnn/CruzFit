@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% load static %}
 {% block 'title' %}{{ titulo }} | Financeiro{% endblock %}
-{% block 'head' %}<link rel="stylesheet" href="{% static 'financeiro/css/financeiro.css' %}">{% endblock %}
+{% block 'head' %}<link rel="stylesheet" href="{% static 'financeiro/css/financeiro.css' %}?v=contas-recorrentes">{% endblock %}
 {% block 'body' %}
 <main id="conteudo" tabindex="-1" class="finance-page"><div class="finance-shell finance-form-shell">
   <a class="finance-back-link" href="{% url 'financeiro:painel' %}">← Voltar ao Financeiro</a>
@@ -12,9 +12,32 @@
     {% if acao == 'conta_pagar_nova' %}
       <div class="finance-form-grid">
         <div class="form-group"><label for="id_descricao">Descrição</label><input id="id_descricao" class="form-control" name="descricao" value="{{ descricao }}" maxlength="160" required></div>
-        <div class="form-group"><label for="id_categoria">Categoria</label><input id="id_categoria" class="form-control" name="categoria" value="{{ categoria }}" maxlength="80" required></div>
+        <div class="form-group">
+          <label for="id_categoria">Categoria</label>
+          <div class="finance-category-picker">
+            <select id="id_categoria" class="form-control" name="categoria" required>
+              <option value="">Selecione</option>
+              {% for nome in categorias_conta %}
+              <option value="{{ nome }}"{% if nome == categoria %} selected{% endif %}>{{ nome }}</option>
+              {% endfor %}
+            </select>
+            <button type="button" class="btn btn-outline-light" data-open-category aria-label="Cadastrar categoria" aria-haspopup="dialog">+</button>
+          </div>
+        </div>
         <div class="form-group"><label for="id_valor">Valor</label><div class="finance-input-prefix"><span>R$</span><input id="id_valor" class="form-control" name="valor" value="{{ valor }}" inputmode="decimal" placeholder="0,00" data-valor-monetario required></div></div>
-        <div class="form-group"><label for="id_vencimento">Vencimento</label><input id="id_vencimento" class="form-control" type="date" name="data_vencimento" value="{{ data_vencimento }}" required></div>
+        <div class="form-group"><label for="id_vencimento">Primeiro vencimento</label><input id="id_vencimento" class="form-control" type="date" name="data_vencimento" value="{{ data_vencimento }}" required></div>
+        <div class="form-group">
+          <label for="id_recorrente">Frequência</label>
+          <select id="id_recorrente" class="form-control" name="frequencia">
+            <option value="avulsa">Conta avulsa</option>
+            <option value="mensal"{% if frequencia == 'mensal' %} selected{% endif %}>Repetir mensalmente</option>
+          </select>
+        </div>
+        <div class="form-group" id="contract-end">
+          <label for="id_fim_contrato">Fim do contrato</label>
+          <input id="id_fim_contrato" class="form-control" type="date" name="fim_contrato" value="{{ fim_contrato }}">
+          <small>O último vencimento deve cair até essa data.</small>
+        </div>
         <div class="form-group finance-form-wide"><label for="id_motivo">Motivo</label><textarea id="id_motivo" class="form-control" name="motivo" maxlength="500" required>{{ motivo }}</textarea></div>
       </div>
     {% elif acao == 'conta_pagar_compra' %}
@@ -39,8 +62,37 @@
         <div class="form-group finance-form-wide"><label for="id_motivo">Motivo</label><textarea id="id_motivo" class="form-control" name="motivo" maxlength="500" required>{{ motivo }}</textarea></div>
       </div>
     {% endif %}
-    <div class="finance-form-actions"><a class="btn btn-outline-light" href="{% url 'financeiro:painel' %}">Cancelar</a><button class="btn btn-primary" type="submit">Confirmar operação</button></div>
+    {% if previsao_recorrencia %}
+    <section class="finance-original" id="schedule-preview" aria-labelledby="schedule-preview-title">
+      <h2 id="schedule-preview-title">{{ previsao_recorrencia|length }} contas de R$ {{ valor_mensal|floatformat:"2g" }}</h2>
+      <p>Total do contrato <strong>R$ {{ valor_contrato|floatformat:"2g" }}</strong></p>
+      <ol class="finance-contract-dates">
+        {% for vencimento in previsao_recorrencia %}<li>{{ vencimento|date:"d/m/Y" }}</li>{% endfor %}
+      </ol>
+      <input type="hidden" name="assinatura_recorrencia" value="{{ assinatura_recorrencia }}">
+    </section>
+    {% endif %}
+    <div class="finance-form-actions"><a class="btn btn-outline-light" href="{% url 'financeiro:painel' %}">Cancelar</a><button class="btn btn-primary" type="submit" data-payable-submit{% if acao == 'conta_pagar_nova' %} name="operacao" value="{% if previsao_recorrencia %}confirmar_recorrencia{% else %}salvar{% endif %}"{% endif %}>{% if previsao_recorrencia %}Confirmar contas mensais{% elif frequencia == 'mensal' %}Revisar vencimentos{% else %}Confirmar operação{% endif %}</button></div>
   </form>
+{% if acao == 'conta_pagar_nova' %}
+  <dialog class="finance-category-dialog" aria-labelledby="category-title">
+    <form class="finance-form" id="category-form" action="{% url 'financeiro:categoria_conta_nova' %}" method="post">
+      {% csrf_token %}
+      <input type="hidden" name="chave_idempotencia" value="{{ chave_categoria }}">
+      <h2 id="category-title">Nova categoria</h2>
+      <div class="form-group">
+        <label for="id_nome_categoria">Nome da categoria</label>
+        <input id="id_nome_categoria" class="form-control" name="nome" maxlength="80" placeholder="Ex.: Imposto" required autofocus>
+      </div>
+      <p class="finance-category-error" role="alert" hidden></p>
+      <div class="finance-form-actions">
+        <button type="button" class="btn btn-outline-light" data-close-category>Cancelar</button>
+        <button type="submit" class="btn btn-primary">Salvar categoria</button>
+      </div>
+    </form>
+  </dialog>
+{% endif %}
 </div></main>
 <script src="{% static 'financeiro/js/conta_pagar_moeda.js' %}" defer></script>
+{% if acao == 'conta_pagar_nova' %}<script src="{% static 'financeiro/js/conta_pagar_cadastro.js' %}" defer></script>{% endif %}
 {% endblock %}

@@ -7,6 +7,8 @@ from django.core.validators import MinValueValidator
 from django.db import models
 from django.db.models import Q, Sum
 
+from .categoria_models import CategoriaContaPagar as CategoriaContaPagar
+
 
 class ContaFinanceira(models.Model):
     nome = models.CharField(max_length=120)
@@ -519,6 +521,42 @@ class EstornoRecebimentoCartao(models.Model):
         return f'Estorno de cartão #{self.pagamento_restituicao_id}'
 
 
+class ContaPagarRecorrente(models.Model):
+    """Contrato que gera obrigações mensais independentes."""
+
+    descricao = models.CharField(max_length=160)
+    categoria = models.CharField(max_length=80)
+    valor = models.DecimalField(max_digits=14, decimal_places=2)
+    primeiro_vencimento = models.DateField()
+    fim_contrato = models.DateField()
+    dia_vencimento = models.PositiveSmallIntegerField()
+    responsavel = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name='contas_pagar_recorrentes_criadas',
+    )
+    motivo = models.CharField(max_length=500)
+    chave_idempotencia = models.CharField(max_length=64, unique=True)
+    assinatura = models.CharField(max_length=64)
+    criada_em = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ('primeiro_vencimento', 'criada_em', 'pk')
+        constraints = [
+            models.CheckConstraint(
+                check=models.Q(valor__gt=0),
+                name='financeiro_conta_pagar_recorrente_valor_positivo',
+            ),
+            models.CheckConstraint(
+                check=models.Q(dia_vencimento__gte=1, dia_vencimento__lte=31),
+                name='financeiro_conta_pagar_recorrente_dia_valido',
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f'{self.descricao} — recorrente'
+
+
 class ContaPagar(models.Model):
     """Obrigação financeira sem movimento até que seja efetivamente paga."""
 
@@ -545,6 +583,13 @@ class ContaPagar(models.Model):
         null=True,
         blank=True,
         related_name='conta_pagar',
+    )
+    recorrencia = models.ForeignKey(
+        'ContaPagarRecorrente',
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name='contas',
     )
     responsavel = models.ForeignKey(
         settings.AUTH_USER_MODEL,

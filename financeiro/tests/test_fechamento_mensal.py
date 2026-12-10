@@ -181,11 +181,12 @@ class FechamentoMensalServiceTests(TestCase):
 
     def test_preview_keeps_card_receivable_until_deposit_date(self):
         """Given cartão aprovado em novembro e depositado em dezembro; Then fica a receber."""
-        payment = self._create_sale_payment(
-            amount='100.00',
-            form='CARTAO',
-            key='cartao-novembro',
-        )
+        with patch('django.utils.timezone.now', return_value=datetime(2026, 11, 15, 15, tzinfo=UTC)):
+            payment = self._create_sale_payment(
+                amount='100.00',
+                form='CARTAO',
+                key='cartao-novembro',
+            )
         receivable = financeiro_models.RecebivelCartao.objects.get(
             pagamento_origem=payment,
         )

@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 import sqlite3
+from calendar import monthrange
 from collections.abc import Iterable, Mapping
 from dataclasses import astuple, dataclass
 from datetime import date
@@ -28,6 +29,7 @@ from .models import (
     AporteFinanceiro,
     ContaFinanceira,
     ContaPagar,
+    ContaPagarRecorrente,
     DepositoCartao,
     EstornoFinanceiro,
     EstornoPagamentoContaPagar,
@@ -101,6 +103,19 @@ class EstornoRecebimentoCartaoResult:
 @dataclass(frozen=True)
 class ContaPagarResult:
     conta: ContaPagar
+    created: bool
+
+
+@dataclass(frozen=True)
+class ContasPagarRecorrentesPreview:
+    datas: tuple[date, ...]
+    valor: Decimal
+
+
+@dataclass(frozen=True)
+class ContasPagarRecorrentesResult:
+    contrato: ContaPagarRecorrente
+    contas: Any
     created: bool
 
 
@@ -349,6 +364,7 @@ def _conflicting_key() -> FinanceOperationError:
 def _assert_key_available(key: str, current_model: Any) -> None:
     for model in (
         ContaFinanceira,
+        ContaPagarRecorrente,
         ContaPagar,
         PagamentoContaPagar,
         EstornoPagamentoContaPagar,
@@ -1849,6 +1865,140 @@ def _payable_signature(
         due_date.isoformat(),
         reason,
     ])
+
+
+def _recorrencia_datas(first_due_date: date, contract_end_date: date) -> tuple[date, ...]:
+    if contract_end_date < first_due_date:
+        raise FinanceOperationError(
+            'O fim do contrato deve ser igual ou posterior ao primeiro vencimento.',
+        )
+    original_day = first_due_date.day
+    year, month = first_due_date.year, first_due_date.month
+    dates: list[date] = []
+    while True:
+        due = date(year, month, min(original_day, monthrange(year, month)[1]))
+        if due > contract_end_date:
+            break
+        dates.append(due)
+        if year == 9999 and month == 12:
+            break
+        month += 1
+        if month == 13:
+            year += 1
+            month = 1
+    return tuple(dates)
+
+
+def preview_contas_pagar_recorrentes(
+    *,
+    first_due_date: object,
+    contract_end_date: object,
+    amount: object,
+) -> ContasPagarRecorrentesPreview:
+    """Calcula vencimentos inclusivos e valida o valor antes da gravação."""
+    first = _business_date(first_due_date, 'o primeiro vencimento')
+    end = _business_date(contract_end_date, 'o fim do contrato')
+    value = _money(amount, 'o valor recorrente', positive=True)
+    return ContasPagarRecorrentesPreview(_recorrencia_datas(first, end), value)
+
+
+def criar_contas_pagar_recorrentes(
+    *,
+    actor: Any,
+    description: object,
+    category: object,
+    amount: object,
+    first_due_date: object,
+    contract_end_date: object,
+    reason: object,
+    idempotency_key: object,
+) -> ContasPagarRecorrentesResult:
+    """Cria o contrato e suas contas mensais em uma transação idempotente."""
+    _require_manager(actor)
+    normalized_description = _required_text(description, 'uma descrição', 160)
+    normalized_category = _required_text(category, 'uma categoria', 80)
+    first = _business_date(first_due_date, 'o primeiro vencimento')
+    end = _business_date(contract_end_date, 'o fim do contrato')
+    preview = preview_contas_pagar_recorrentes(
+        first_due_date=first, contract_end_date=end, amount=amount,
+    )
+    normalized_reason = _required_text(reason, 'um motivo', 500)
+    key = _key(idempotency_key)
+    signature = _signature([
+        'CRIAR_CONTAS_PAGAR_RECORRENTES', actor.pk, normalized_description,
+        normalized_category, str(preview.valor), first.isoformat(), end.isoformat(),
+        normalized_reason,
+    ])
+    for attempt in range(CONTA_PAGAR_MAX_ATTEMPTS):
+        try:
+            with transaction.atomic():
+                existing = ContaPagarRecorrente.objects.filter(
+                    chave_idempotencia=key,
+                ).first()
+                if existing:
+                    if existing.assinatura != signature:
+                        raise _conflicting_key()
+                    return ContasPagarRecorrentesResult(
+                        existing, existing.contas.all(), False,
+                    )
+                _assert_key_available(key, ContaPagarRecorrente)
+                contrato = ContaPagarRecorrente.objects.create(
+                    descricao=normalized_description,
+                    categoria=normalized_category,
+                    valor=preview.valor,
+                    primeiro_vencimento=first,
+                    fim_contrato=end,
+                    dia_vencimento=first.day,
+                    responsavel=actor,
+                    motivo=normalized_reason,
+                    chave_idempotencia=key,
+                    assinatura=signature,
+                )
+                contas = []
+                for index, due in enumerate(preview.datas, start=1):
+                    _assert_month_open_for_correction(due)
+                    child_key = hashlib.sha256(
+                        f'{key}:{contrato.pk}:{index}'.encode('utf-8'),
+                    ).hexdigest()
+                    child_signature = _payable_signature(
+                        operation='CRIAR_CONTA_PAGAR_RECORRENTE',
+                        actor=actor,
+                        source_id=contrato.pk,
+                        description=normalized_description,
+                        category=normalized_category,
+                        value=preview.valor,
+                        due_date=due,
+                        reason=normalized_reason,
+                    )
+                    contas.append(ContaPagar.objects.create(
+                        descricao=normalized_description,
+                        categoria=normalized_category,
+                        valor=preview.valor,
+                        data_vencimento=due,
+                        recorrencia=contrato,
+                        responsavel=actor,
+                        motivo=normalized_reason,
+                        chave_idempotencia=child_key,
+                        assinatura=child_signature,
+                    ))
+                _audit(
+                    action='CRIAR_CONTAS_PAGAR_RECORRENTES', actor=actor,
+                    reason=normalized_reason, key=key, signature=signature,
+                    data={'contrato_id': contrato.pk, 'conta_ids': [c.pk for c in contas]},
+                )
+                return ContasPagarRecorrentesResult(contrato, contrato.contas.all(), True)
+        except IntegrityError as error:
+            existing = ContaPagarRecorrente.objects.filter(chave_idempotencia=key).first()
+            if existing:
+                if existing.assinatura != signature:
+                    raise _conflicting_key() from error
+                return ContasPagarRecorrentesResult(existing, existing.contas.all(), False)
+            raise
+        except OperationalError as error:
+            if not _is_recoverable_sqlite_lock(error) or attempt + 1 >= CONTA_PAGAR_MAX_ATTEMPTS:
+                raise
+            sleep(0.01 * (attempt + 1))
+    raise AssertionError('A rotina recorrente terminou sem resultado.')
 
 
 def criar_conta_pagar(
