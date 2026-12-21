@@ -18,10 +18,23 @@
     </section>
     <section class="finance-section" aria-labelledby="payables-title"><div class="finance-section-heading"><div><p class="finance-kicker">Compromissos</p><h2 id="payables-title">Contas a pagar</h2></div><div class="finance-actions"><a class="finance-text-link" href="{% url 'financeiro:conta_pagar_nova' %}">Nova despesa <span aria-hidden="true">→</span></a><a class="finance-text-link" href="{% url 'financeiro:conta_pagar_compra' %}">Compra recebida <span aria-hidden="true">→</span></a></div></div>
       <div class="finance-payable-grid">
-        <article class="finance-payable-card"><span class="finance-status finance-status-open">Abertas</span><strong>{{ contas_pagar_abertas|length }}</strong>{% if contas_pagar_abertas %}<ul>{% for conta in contas_pagar_abertas %}<li><span>{{ conta.descricao }}</span><b>R$ {{ conta.valor|floatformat:"2g" }}</b><small>vence {{ conta.data_vencimento|date:"d/m/Y" }}</small><a class="finance-text-link" href="{% url 'financeiro:conta_pagar_pagamento' conta.pk %}">Pagar</a></li>{% endfor %}</ul>{% else %}<p>Nenhuma conta aberta.</p>{% endif %}</article>
-        <article class="finance-payable-card"><span class="finance-status finance-status-overdue">Vencidas</span><strong>{{ contas_pagar_vencidas|length }}</strong>{% if contas_pagar_vencidas %}<ul>{% for conta in contas_pagar_vencidas %}<li><span>{{ conta.descricao }}</span><b>R$ {{ conta.valor|floatformat:"2g" }}</b><small>venceu {{ conta.data_vencimento|date:"d/m/Y" }}</small><a class="finance-text-link" href="{% url 'financeiro:conta_pagar_pagamento' conta.pk %}">Pagar</a></li>{% endfor %}</ul>{% else %}<p>Nenhuma conta vencida.</p>{% endif %}</article>
+        <article class="finance-payable-card"><span class="finance-status finance-status-open">Abertas</span><strong>{{ contas_pagar_abertas|length }}</strong>{% if contas_pagar_abertas %}<ul>{% for conta in contas_pagar_abertas %}<li><span>{{ conta.descricao }}</span><b>R$ {{ conta.valor|floatformat:"2g" }}</b><small>vence {{ conta.data_vencimento|date:"d/m/Y" }}</small><a class="finance-text-link" href="{% url 'financeiro:conta_pagar_pagamento' conta.pk %}">Pagar</a><a class="finance-text-link" href="{% url 'financeiro:conta_pagar_cancelar' conta.pk %}">Cancelar conta</a></li>{% endfor %}</ul>{% else %}<p>Nenhuma conta aberta.</p>{% endif %}</article>
+        <article class="finance-payable-card"><span class="finance-status finance-status-overdue">Vencidas</span><strong>{{ contas_pagar_vencidas|length }}</strong>{% if contas_pagar_vencidas %}<ul>{% for conta in contas_pagar_vencidas %}<li><span>{{ conta.descricao }}</span><b>R$ {{ conta.valor|floatformat:"2g" }}</b><small>venceu {{ conta.data_vencimento|date:"d/m/Y" }}</small><a class="finance-text-link" href="{% url 'financeiro:conta_pagar_pagamento' conta.pk %}">Pagar</a><a class="finance-text-link" href="{% url 'financeiro:conta_pagar_cancelar' conta.pk %}">Cancelar conta</a></li>{% endfor %}</ul>{% else %}<p>Nenhuma conta vencida.</p>{% endif %}</article>
         <article class="finance-payable-card"><span class="finance-status finance-status-paid">Pagas</span><strong>{{ contas_pagar_pagas|length }}</strong>{% if contas_pagar_pagas %}<ul>{% for conta in contas_pagar_pagas %}<li><span>{{ conta.descricao }}</span><b>R$ {{ conta.valor|floatformat:"2g" }}</b><small>baixa registrada</small>{% if conta.pagamento %}<a class="finance-text-link" href="{% url 'financeiro:conta_pagar_estorno' conta.pagamento.pk %}">Estornar</a>{% endif %}</li>{% endfor %}</ul>{% else %}<p>Nenhuma conta paga.</p>{% endif %}</article>
       </div>
+      {% if contas_pagar_canceladas %}
+      <details class="finance-payable-note">
+        <summary>Contas canceladas</summary>
+        <ul>
+          {% for conta in contas_pagar_canceladas %}
+          <li>Despesa #{{ conta.pk }} · {{ conta.descricao }} · R$ {{ conta.valor|floatformat:"2g" }}
+            · {{ conta.cancelamento.data_cancelamento|date:"d/m/Y" }}
+            · {{ conta.cancelamento.auditoria.responsavel }}
+            · {{ conta.cancelamento.auditoria.motivo }}</li>
+          {% endfor %}
+        </ul>
+      </details>
+      {% endif %}
       {% if pedidos_contas_pagar %}<p class="finance-payable-note">{{ pedidos_contas_pagar|length }} compra(s) totalmente recebida(s) aguardam conferência do gerente. <a class="finance-text-link" href="{% url 'financeiro:conta_pagar_compra' %}">Gerar obrigação</a></p>{% endif %}
     </section>
     <section class="finance-section" aria-labelledby="receipts-title"><div class="finance-section-heading"><div><p class="finance-kicker">Recebimentos</p><h2 id="receipts-title">Pix e cartão aguardando ação</h2></div></div>

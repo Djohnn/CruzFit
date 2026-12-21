@@ -23,6 +23,7 @@ urlpatterns = [
     path('contas-pagar/categorias/nova/', cadastrar_categoria_conta_pagar, name='categoria_conta_nova'),
     path('contas-pagar/nova/', views.conta_pagar_nova, name='conta_pagar_nova'),
     path('contas-pagar/compras/', views.conta_pagar_compra, name='conta_pagar_compra'),
+    path('contas-pagar/<int:pk>/cancelar/', views.conta_pagar_cancelar, name='conta_pagar_cancelar'),
     path(
         'contas-pagar/<int:pk>/pagar/',
         views.conta_pagar_pagamento,

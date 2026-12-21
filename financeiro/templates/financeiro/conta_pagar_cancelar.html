@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% load static %}
+{% block 'title' %}Cancelar conta a pagar | Financeiro{% endblock %}
+{% block 'head' %}<link rel="stylesheet" href="{% static 'financeiro/css/financeiro.css' %}">{% endblock %}
+{% block 'body' %}
+<main id="conteudo" tabindex="-1" class="finance-page">
+  <div class="finance-shell finance-form-shell">
+    <a class="finance-back-link" href="{% url 'financeiro:painel' %}">← Voltar ao Financeiro</a>
+    <h1>Cancelar conta a pagar</h1>
+    <p>Despesa #{{ conta.pk }} · {{ conta.descricao }} · R$ {{ conta.valor|floatformat:"2g" }} · Vencimento {{ conta.data_vencimento|date:"d/m/Y" }}</p>
+    <p>A conta será registrada no histórico de cancelamentos. O saldo financeiro permanece igual.</p>
+    {% if erro %}<p class="alert alert-danger" role="alert">{{ erro }}</p>{% endif %}
+    <form class="finance-form" method="post">
+      {% csrf_token %}
+      <input type="hidden" name="chave_idempotencia" value="{{ chave_idempotencia }}">
+      <div class="form-group">
+        <label for="id_motivo">Motivo do cancelamento</label>
+        <textarea id="id_motivo" name="motivo" class="form-control" maxlength="500" required>{{ motivo }}</textarea>
+      </div>
+      <button class="btn btn-danger" type="submit">Confirmar cancelamento</button>
+    </form>
+  </div>
+</main>
+{% endblock %}

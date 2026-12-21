@@ -27,6 +27,7 @@ from compras.services import PurchaseOperationError, resumo_pedido_para_financei
 
 from .models import (
     AporteFinanceiro,
+    CancelamentoContaPagar,
     ContaFinanceira,
     ContaPagar,
     ContaPagarRecorrente,
@@ -1188,7 +1189,7 @@ def previsualizar_fechamento(
     payables = list(
         ContaPagar.objects.filter(
             data_vencimento__lte=end_date,
-        ).order_by('data_vencimento', 'pk'),
+        ).select_related('cancelamento').order_by('data_vencimento', 'pk'),
     )
     obligation_previews: list[FechamentoObrigacaoPreview] = []
     obligations_due_month = Decimal('0.00')
@@ -1199,6 +1200,13 @@ def previsualizar_fechamento(
     payable_signature_rows: list[list[object]] = []
     for payable in payables:
         state, events = _payable_state_as_of(payable, end_date)
+        for event_date, _created_at, event_id, state_change in events:
+            if state_change == 'PAGA' and start_date <= event_date <= end_date:
+                payment = PagamentoContaPagar.objects.get(pk=event_id)
+                effective_payments += payment.valor
+        cancellation = getattr(payable, 'cancelamento', None)
+        if cancellation is not None and cancellation.data_cancelamento <= end_date:
+            continue
         if start_date <= payable.data_vencimento <= end_date:
             obligations_due_month += payable.valor
         if state == 'PAGA':
@@ -1207,11 +1215,6 @@ def previsualizar_fechamento(
             open_obligations += payable.valor
             if payable.data_vencimento < start_date:
                 previous_overdue += payable.valor
-        for event_date, _created_at, event_id, state_change in events:
-            if state_change == 'PAGA':
-                payment = PagamentoContaPagar.objects.get(pk=event_id)
-                if start_date <= event_date <= end_date:
-                    effective_payments += payment.valor
         obligation_previews.append(FechamentoObrigacaoPreview(
             conta_pagar_id=payable.pk,
             descricao=payable.descricao,
@@ -2184,6 +2187,48 @@ def criar_conta_pagar_de_compra(
     raise AssertionError('A rotina de geração de conta a pagar terminou sem resultado.')
 
 
+def cancelar_conta_pagar(
+    *, actor: Any, conta_pagar: int, reason: object, idempotency_key: object,
+) -> CancelamentoContaPagar:
+    _require_manager(actor)
+    motive = _required_text(reason, 'um motivo', 500)
+    key = _key(idempotency_key)
+    action = 'CANCELAR_CONTA_PAGAR'
+    signature = _signature([action, actor.pk, conta_pagar, motive])
+
+    for attempt in range(CONTA_PAGAR_MAX_ATTEMPTS):
+        try:
+            with transaction.atomic():
+                payable = ContaPagar.objects.select_for_update().get(pk=conta_pagar)
+                existing = EventoAuditoriaFinanceiro.objects.filter(chave_idempotencia=key).first()
+                if existing:
+                    if existing.acao != action or existing.assinatura != signature:
+                        raise _conflicting_key()
+                    return CancelamentoContaPagar.objects.get(auditoria=existing)
+                _assert_key_available(key, EventoAuditoriaFinanceiro)
+                if payable.situacao != ContaPagar.Situacao.ABERTA:
+                    raise FinanceOperationError('Somente contas em aberto podem ser canceladas.')
+                if payable.pagamentos.filter(vigente=True).exists():
+                    raise FinanceOperationError('Estorne o pagamento vigente antes de cancelar.')
+                effective_date = timezone.localdate()
+                _assert_month_open_for_correction(effective_date)
+                audit = _audit(
+                    action=action, actor=actor, reason=motive, key=key,
+                    signature=signature, data={'conta_pagar_id': payable.pk, 'valor': str(payable.valor)},
+                )
+                cancellation = CancelamentoContaPagar.objects.create(
+                    conta_pagar=payable, data_cancelamento=effective_date, auditoria=audit,
+                )
+                payable.situacao = ContaPagar.Situacao.CANCELADA
+                payable.save(update_fields=('situacao',))
+                return cancellation
+        except OperationalError as error:
+            if not _is_recoverable_sqlite_lock(error) or attempt + 1 == CONTA_PAGAR_MAX_ATTEMPTS:
+                raise
+            sleep(0.01 * (attempt + 1))
+    raise AssertionError('Cancelamento de conta a pagar terminou sem resultado.')
+
+
 def listar_contas_pagar(*, as_of: object) -> dict[str, Any]:
     """Agrupa obrigações abertas, vencidas e pagas para o painel."""
     reference = _business_date(as_of, 'a data de referência')
@@ -2198,6 +2243,9 @@ def listar_contas_pagar(*, as_of: object) -> dict[str, Any]:
             data_vencimento__lt=reference,
         ),
         'pagas': queryset.filter(situacao=ContaPagar.Situacao.PAGA),
+        'canceladas': queryset.filter(situacao=ContaPagar.Situacao.CANCELADA).select_related(
+            'cancelamento__auditoria__responsavel',
+        ).order_by('-cancelamento__data_cancelamento', '-pk'),
     }
 
 
@@ -2248,6 +2296,8 @@ def pagar_conta_pagar(
                 locked_payable = ContaPagar.objects.select_for_update().get(
                     pk=payable.pk,
                 )
+                if locked_payable.situacao == ContaPagar.Situacao.CANCELADA:
+                    raise FinanceOperationError('Essa conta a pagar foi cancelada.')
                 current_payment = PagamentoContaPagar.objects.filter(
                     conta_pagar=locked_payable,
                     vigente=True,

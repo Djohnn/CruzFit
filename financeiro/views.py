@@ -36,6 +36,7 @@ from .queries import (
 from .services import (
     FinanceOperationError,
     calcular_saldo,
+    cancelar_conta_pagar,
     confirmar_fechamento_mensal,
     confirmar_pix,
     criar_conta_financeira,
@@ -144,8 +145,33 @@ def painel(request: HttpRequest) -> HttpResponse:
         'contas_pagar_abertas': payables['abertas'],
         'contas_pagar_vencidas': payables['vencidas'],
         'contas_pagar_pagas': payables['pagas'],
+        'contas_pagar_canceladas': payables['canceladas'],
         'pedidos_contas_pagar': listar_pedidos_elegiveis_conta_pagar(),
     })
+
+
+@gerente_required
+@require_http_methods(['GET', 'POST'])
+@requer_fechamento_em_dia
+def conta_pagar_cancelar(request: HttpRequest, pk: int) -> HttpResponse:
+    payable = _payable_or_404(pk)
+    context = {
+        'conta': payable,
+        'motivo': request.POST.get('motivo', ''),
+        'chave_idempotencia': request.POST.get('chave_idempotencia', uuid.uuid4().hex),
+    }
+    if request.method == 'POST':
+        try:
+            cancelar_conta_pagar(
+                actor=request.user, conta_pagar=pk, reason=context['motivo'],
+                idempotency_key=context['chave_idempotencia'],
+            )
+        except FinanceOperationError as error:
+            context['erro'] = str(error)
+            return render(request, 'financeiro/conta_pagar_cancelar.html', context, status=400)
+        messages.success(request, 'Conta a pagar cancelada.')
+        return redirect('financeiro:painel')
+    return render(request, 'financeiro/conta_pagar_cancelar.html', context)
 
 
 @gerente_required

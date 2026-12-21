@@ -563,6 +563,7 @@ class ContaPagar(models.Model):
     class Situacao(models.TextChoices):
         ABERTA = 'ABERTA', 'Aberta'
         PAGA = 'PAGA', 'Paga'
+        CANCELADA = 'CANCELADA', 'Cancelada'
 
     descricao = models.CharField(max_length=160)
     categoria = models.CharField(max_length=80)
@@ -573,7 +574,7 @@ class ContaPagar(models.Model):
     )
     data_vencimento = models.DateField()
     situacao = models.CharField(
-        max_length=8,
+        max_length=9,
         choices=Situacao.choices,
         default=Situacao.ABERTA,
     )
@@ -617,6 +618,17 @@ class ContaPagar(models.Model):
 
     def __str__(self) -> str:
         return f'{self.descricao} — R$ {self.valor}'
+
+
+class CancelamentoContaPagar(models.Model):
+    conta_pagar = models.OneToOneField(
+        ContaPagar, on_delete=models.PROTECT, related_name='cancelamento',
+    )
+    data_cancelamento = models.DateField()
+    auditoria = models.OneToOneField(
+        'EventoAuditoriaFinanceiro', on_delete=models.PROTECT,
+        related_name='cancelamento_conta_pagar',
+    )
 
 
 class PagamentoContaPagar(models.Model):

@@ -289,6 +289,35 @@ class ContaPagarViewTests(TestCase):
             idempotency_key='conta-view-contas-pagar',
         ).conta
 
+    def test_cancel_open_payable_keeps_audited_history_without_changing_balance(self):
+        payable = criar_conta_pagar(
+            actor=self.manager, description='DAS duplicado', category='Imposto',
+            amount='82.05', due_date=date(2026, 11, 14),
+            reason='Cadastro duplicado', idempotency_key='das-duplicado',
+        ).conta
+        url = reverse('financeiro:conta_pagar_cancelar', args=[payable.pk])
+        payload = {'motivo': 'Guia já cadastrada', 'chave_idempotencia': 'cancelar-das'}
+        self.client.force_login(self.seller)
+        self.assertEqual(self.client.post(url, payload).status_code, 403)
+        self.client.force_login(self.manager)
+        self.assertContains(self.client.get(url), 'Cancelar conta a pagar')
+        self.assertEqual(self.client.post(url, {**payload, 'motivo': ''}).status_code, 400)
+        for _ in range(2):
+            self.assertRedirects(self.client.post(url, payload), reverse('financeiro:painel'))
+        payable.refresh_from_db()
+        self.assertEqual(payable.situacao, ContaPagar.Situacao.CANCELADA)
+        self.assertEqual(payable.cancelamento.auditoria.motivo, payload['motivo'])
+        self.assertEqual(calcular_saldo(self.account), Decimal('500.00'))
+        payment = self.client.post(reverse('financeiro:conta_pagar_pagamento', args=[payable.pk]), {
+            'conta_id': self.account.pk, 'valor': '82,05', 'data_pagamento': '2026-11-15',
+            'motivo': 'Pagamento indevido', 'chave_idempotencia': 'pagar-das-cancelado',
+        })
+        self.assertContains(payment, 'Essa conta a pagar foi cancelada.', status_code=400)
+        self.assertFalse(payable.pagamentos.exists())
+        panel = self.client.get(reverse('financeiro:painel'))
+        self.assertNotIn(payable, panel.context['contas_pagar_vencidas'])
+        self.assertIn(payable, panel.context['contas_pagar_canceladas'])
+
     @patch('financeiro.views.mes_pendente', return_value=None)
     def test_recurring_payable_reviews_twelve_dates_and_confirms_once(self, _pending):
         self.client.force_login(self.manager)
