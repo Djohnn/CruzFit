@@ -5,6 +5,14 @@ document.addEventListener('DOMContentLoaded', function () {
     const items = document.getElementById('sale-items');
     const payments = document.getElementById('payment-lines');
     const paymentMethods = document.querySelectorAll('[data-payment-method]');
+    const cardLabels = { CARTAO_CREDITO: 'Crédito', CARTAO_DEBITO: 'Débito' };
+    for (const button of paymentMethods) {
+        const label = cardLabels[button.dataset.paymentMethod];
+        if (label) button.textContent = label;
+    }
+    for (const option of payments.querySelectorAll('[name="forma_parcela"] option')) {
+        if (cardLabels[option.value]) option.textContent = cardLabels[option.value];
+    }
     const search = document.getElementById('checkout-search');
     const results = document.getElementById('checkout-results');
     const catalog = JSON.parse(document.getElementById('sale-product-catalog').textContent);
@@ -73,6 +81,62 @@ document.addEventListener('DOMContentLoaded', function () {
     }
     function paymentRows() { return Array.from(payments.children); }
     function applied(row) { return row.querySelector('select').value ? units(row.querySelector('[name="valor_aplicado"]').value) : 0; }
+    const requests = new WeakMap();
+    function previewCharge(row, terms, method, active) {
+        let panel = terms.querySelector('output');
+        if (!panel) {
+            panel = document.createElement('output');
+            panel.className = 'charge-preview';
+            terms.append(panel);
+        }
+        const body = new URLSearchParams({
+            valor: row.querySelector('[name="valor_aplicado"]').value,
+            bandeira: terms.querySelector('[name="bandeira_cartao"]').value,
+            parcelas: terms.querySelector('[name="parcelas_cartao"]').value,
+            politica: terms.querySelector('[name="politica_cartao"]').value,
+            modalidade: method === 'CARTAO_DEBITO' ? 'debito' : 'credito',
+        });
+        const ready = active && units(body.get('valor')) > 0 && body.get('bandeira') && body.get('parcelas') && body.get('politica');
+        const key = ready ? body.toString() : '';
+        const previous = requests.get(row);
+        if (previous?.key === key) return;
+        if (previous) clearTimeout(previous.timer);
+        const state = {key};
+        requests.set(row, state);
+        panel.hidden = !ready;
+        panel.textContent = ready ? 'Calculando prévia…' : '';
+        if (!ready) return;
+        state.timer = setTimeout(async () => {
+            try {
+                const response = await fetch(terms.dataset.quoteUrl, {
+                    method: 'POST', body,
+                    headers: {'X-CSRFToken': form.elements.csrfmiddlewaretoken.value},
+                });
+                const quote = await response.json();
+                if (requests.get(row) !== state) return;
+                if (!response.ok) throw new Error(quote.erro || 'Prévia indisponível.');
+                const format = value => money(units(value));
+                const rows = [
+                    ['Cobrar na maquininha', format(quote.bruto)],
+                    ['Parcelas', quote.parcelas.map(format).join(' + ')],
+                    ['Taxa prevista', (quote.taxa_pontos_base / 100).toFixed(2).replace('.', ',') + '% · ' + format(quote.taxa_estimada)],
+                    ['Líquido da loja', format(quote.liquido_estimado)],
+                ];
+                panel.replaceChildren();
+                for (const [label, value] of rows) {
+                    const line = document.createElement('span');
+                    const amount = document.createElement('strong');
+                    amount.textContent = value;
+                    line.append(label, amount);
+                    panel.append(line);
+                }
+            } catch (error) {
+                if (requests.get(row) !== state) return;
+                requests.delete(row);
+                panel.textContent = error instanceof SyntaxError ? 'Prévia indisponível.' : error.message;
+            }
+        }, 150);
+    }
     function updateTotals(rebalance) {
         const totals = cartTotals();
         const rows = paymentRows();
@@ -105,6 +169,7 @@ document.addEventListener('DOMContentLoaded', function () {
                     if (!card) field.value = '';
                 });
             }
+            if (terms) previewCharge(row, terms, method.value, card && totals.total > 0);
             method.setCustomValidity(!card && method.value && rows.some(other => other !== row && other.querySelector('select').value === method.value)
                 ? 'Esta forma já foi adicionada.' : '');
             tendered.closest('.form-group').hidden = !cash;
@@ -228,30 +293,31 @@ document.addEventListener('DOMContentLoaded', function () {
             changed(true);
         });
     }
-    function addPayment(method) {
-        let row = paymentRows().find(candidate => !candidate.querySelector('select').value);
-        if (!row) {
-            if (paymentRows().length >= paymentMethods.length) return;
-            row = paymentTemplate.cloneNode(true);
-            resetIds(row, ++paymentIndex);
-            row.querySelectorAll('input, select').forEach(field => { field.value = ''; });
-            payments.appendChild(row);
-            bindPayment(row);
-        }
-        if (method) {
-            row.querySelector('select').value = method;
-            row.querySelector('select').dispatchEvent(new Event('change'));
-        }
-        row.querySelector(method ? '[name="valor_aplicado"]' : 'select').focus();
+    let activePayment = paymentRows()[0];
+    payments.addEventListener('focusin', event => {
+        const row = event.target.closest('[data-payment-row]');
+        if (row) activePayment = row;
+    });
+    document.getElementById('add-payment').addEventListener('click', () => {
+        if (paymentRows().length >= paymentMethods.length) return;
+        const row = paymentTemplate.cloneNode(true);
+        resetIds(row, ++paymentIndex);
+        row.querySelectorAll('input, select').forEach(field => { field.value = ''; });
+        payments.appendChild(row);
+        bindPayment(row);
+        activePayment = row;
         changed(false);
-    }
-    document.getElementById('add-payment').addEventListener('click', () => addPayment(''));
+        row.querySelector('select').focus();
+    });
     paymentMethods.forEach(button => {
-        button.addEventListener('click', function () {
-            const distinctCard = paymentTemplate.querySelector('[data-card-terms]') && button.dataset.paymentMethod.startsWith('CARTAO_');
-            const row = distinctCard ? null : paymentRows().find(candidate => candidate.querySelector('select').value === button.dataset.paymentMethod);
-            if (row) row.querySelector('[name="valor_aplicado"]').focus();
-            else addPayment(button.dataset.paymentMethod);
+        button.addEventListener('click', () => {
+            const row = payments.contains(activePayment) ? activePayment : paymentRows()[0];
+            const method = row.querySelector('select');
+            if (method.value !== button.dataset.paymentMethod) {
+                method.value = button.dataset.paymentMethod;
+                method.dispatchEvent(new Event('change'));
+            }
+            row.querySelector('[name="valor_aplicado"]').focus();
         });
     });
     [discountInput, discountMode].forEach(field => field.addEventListener('input', () => changed(true)));

@@ -17,9 +17,16 @@ class SimuladorCartaoTests(SimpleTestCase):
         )
         return simular_cartao(request)
 
-    @override_settings(SIMULADOR_CARTAO_TON=False)
+    @override_settings(SIMULADOR_CARTAO_TON=False, REGISTRO_CARTAO_TON=False)
     def test_simulador_desligado_por_configuracao(self):
         self.assertEqual(self.post().status_code, 404)
+
+    @override_settings(SIMULADOR_CARTAO_TON=False, REGISTRO_CARTAO_TON=True)
+    def test_previa_disponivel_no_caixa_com_simulador_avulso_desligado(self):
+        response = self.post()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(json.loads(response.content)['bruto'], '112.66')
+        self.assertEqual(self.post(cargo='X').status_code, 403)
 
     @override_settings(SIMULADOR_CARTAO_TON=True)
     def test_simulador_usa_calculo_oficial_sem_acessar_banco(self):

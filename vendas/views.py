@@ -47,7 +47,7 @@ from .services import devolver_venda as devolver_venda_service
 @login_required(login_url='login')
 @require_http_methods(['POST'])
 def simular_cartao(request):
-    if not settings.SIMULADOR_CARTAO_TON:
+    if not (settings.SIMULADOR_CARTAO_TON or settings.REGISTRO_CARTAO_TON):
         return HttpResponseNotFound()
     if not (
         request.user.is_active

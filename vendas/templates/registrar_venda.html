@@ -6,9 +6,9 @@
 {% block 'head' %}
     <link rel="stylesheet" href="{% static 'estoque/css/css.css' %}">
     <link rel="stylesheet" href="{% static 'caixa/css/caixa.css' %}">
-    <link rel="stylesheet" href="{% static 'vendas/css/checkout.css' %}?v=desconto-item-compacto">
+    <link rel="stylesheet" href="{% static 'vendas/css/checkout.css' %}?v=previa-cobranca-1">
     <script src="{% static 'vendas/js/busca_produto.js' %}" defer></script>
-    <script src="{% static 'vendas/js/checkout.js' %}?v=registro-cartao-4x" defer></script>
+    <script src="{% static 'vendas/js/checkout.js' %}?v=previa-cobranca-1" defer></script>
     {% if simulador_cartao_ton %}<script src="{% static 'vendas/js/simulador_cartao.js' %}" defer></script>{% endif %}
 {% endblock %}
 
@@ -142,7 +142,7 @@
                     <div class="form-group"><label for="payment-applied-{{ forloop.counter }}">Valor a pagar nesta forma (R$)</label><input id="payment-applied-{{ forloop.counter }}" class="form-control" {% if registro_cartao_ton %}type="text"{% else %}type="number" min="0.01" step="0.01"{% endif %} name="valor_aplicado" inputmode="decimal" value="{{ pagamento.valor_aplicado }}"></div>
                     <div class="form-group"><label for="payment-tendered-{{ forloop.counter }}">Valor recebido em dinheiro (R$)</label><input id="payment-tendered-{{ forloop.counter }}" class="form-control" type="number" name="valor_entregue" min="0" step="0.01" inputmode="decimal" value="{{ pagamento.valor_entregue }}" aria-describedby="cash-tender-help-{{ forloop.counter }}"><small id="cash-tender-help-{{ forloop.counter }}" class="section-help">Informe quanto o cliente entregou. O troco é calculado automaticamente.</small></div>
                     {% if registro_cartao_ton %}
-                    <div class="form-group" data-card-terms>
+                    <div class="form-group" data-card-terms data-quote-url="{% url 'vendas:simular_cartao' %}">
                         <label>Bandeira
                             <select class="form-control" name="bandeira_cartao">
                                 <option value="">Selecione</option>
