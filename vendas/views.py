@@ -102,6 +102,7 @@ def registrar_venda(request):
                 payments = [
                     {
                         'forma': str(line.get('forma', '')),
+                        **({'canal_pix': line['canal_pix']} if 'canal_pix' in line else {}),
                         'valor_aplicado': str(line.get('valor_aplicado', '')),
                         'valor_entregue': str(line.get('valor_entregue', '')),
                         **{field: str(line.get(field) or '') for field in CARD_FIELDS},
@@ -170,6 +171,7 @@ def registrar_venda(request):
                         [
                             line['forma'], str(line['valor_aplicado']),
                             str(line['valor_entregue']), str(line['troco']),
+                            *([line['canal_pix']] if line['canal_pix'] else []),
                             line['cotacao_cartao'],
                         ]
                         for line in payment_preview.pagamentos
@@ -315,6 +317,7 @@ def registrar_venda(request):
             'linhas': linhas or [{'produto': '', 'quantidade': '1'}],
             'desconto': posted.get('desconto', '0'),
             'forma_pagamento': posted.get('forma_pagamento', ''),
+            'taxa_pix_maquininha_pb': PagamentoVenda.TAXA_PIX_MAQUININHA_PB,
             'formas_pagamento': PagamentoVenda.FORMAS_CHECKOUT,
             'pedido_terminal': PedidoTerminal.objects.filter(
                 operador=request.user, venda__isnull=True, abandonado=False,
@@ -336,7 +339,7 @@ def registrar_venda(request):
 
 
 def _posted_payment_lines(post: QueryDict) -> list[dict[str, str]]:
-    names = ('forma_parcela', 'valor_aplicado', 'valor_entregue', *CARD_FIELDS)
+    names = ('forma_parcela', 'valor_aplicado', 'valor_entregue', *CARD_FIELDS, *(('canal_pix',) if 'canal_pix' in post else ()))
     fields = ('forma', *names[1:])
     return [
         dict(zip(fields, values, strict=True))

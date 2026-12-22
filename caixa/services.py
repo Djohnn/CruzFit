@@ -222,7 +222,7 @@ def _require_sales_operator(actor) -> None:
         raise CaixaOperationError('Usuário ativo autorizado para vendas é obrigatório.')
 
 
-PaymentLine = tuple[str, Decimal, Decimal, Decimal, dict[str, object] | None]
+PaymentLine = tuple[str, Decimal, Decimal, Decimal, dict[str, object] | None, str]
 CARD_FIELDS = ('bandeira_cartao', 'parcelas_cartao', 'politica_cartao')
 
 
@@ -259,6 +259,7 @@ def _normalize_payments(
 
     allowed_forms = dict(PagamentoVenda.FORMAS_CHECKOUT) | {'CARTAO': 'Cartão'}
     grouped: dict[str, list[Decimal]] = {}
+    pix_channel: str | None = None
     card_lines: list[PaymentLine] = []
     for line in payments:
         if not isinstance(line, Mapping):
@@ -266,6 +267,15 @@ def _normalize_payments(
         form = str(line.get('forma') or '').strip().upper()
         if form not in allowed_forms:
             raise CaixaOperationError('Selecione uma forma de pagamento válida.')
+        channel = str(line.get('canal_pix') or '')
+        if channel and (form != 'PIX' or channel not in dict(PagamentoVenda.CANAIS_PIX)):
+            raise CaixaOperationError('Selecione um canal válido para o Pix.')
+        if form == 'PIX':
+            if 'canal_pix' in line and not channel:
+                raise CaixaOperationError('Selecione Maquininha ou QR Code direto para o Pix.')
+            if pix_channel is not None and channel != pix_channel:
+                raise CaixaOperationError('Selecione um único canal para o Pix da venda.')
+            pix_channel = channel
         applied = _money(line.get('valor_aplicado'), 'o valor aplicado')
         if applied <= 0:
             raise CaixaOperationError('Cada parcela deve ter valor aplicado positivo.')
@@ -297,14 +307,14 @@ def _normalize_payments(
         else:
             snapshot = None
         if snapshot is not None:
-            card_lines.append((form, applied, tendered, Decimal('0.00'), snapshot))
+            card_lines.append((form, applied, tendered, Decimal('0.00'), snapshot, ''))
             continue
         amounts = grouped.setdefault(form, [Decimal('0.00'), Decimal('0.00')])
         amounts[0] += applied
         amounts[1] += tendered
 
     normalized = [
-        (form, values[0], values[1], values[1] - values[0] if form == 'DINHEIRO' else Decimal('0.00'), None)
+        (form, values[0], values[1], values[1] - values[0] if form == 'DINHEIRO' else Decimal('0.00'), None, (pix_channel or '') if form == 'PIX' else '')
         for form, values in sorted(grouped.items())
     ] + card_lines
     applied_total = sum((item[1] for item in normalized), Decimal('0.00'))
@@ -328,12 +338,15 @@ def previsualizar_recebimento(*, payments: object, total: object) -> Recebimento
     return RecebimentoPreview(
         pagamentos=tuple({
             'forma': form,
-            'forma_label': labels[form],
+            'forma_label': labels[form] + (' · ' + dict(PagamentoVenda.CANAIS_PIX)[channel] if channel else ''),
+            'canal_pix': channel,
+            'taxa_pix': PagamentoVenda.calcular_taxa_pix(amount, channel),
+            'liquido_pix': amount - PagamentoVenda.calcular_taxa_pix(amount, channel),
             'valor_aplicado': amount,
             'valor_entregue': amount_tendered,
             'troco': amount_change,
             'cotacao_cartao': snapshot,
-        } for form, amount, amount_tendered, amount_change, snapshot in normalized),
+        } for form, amount, amount_tendered, amount_change, snapshot, channel in normalized),
         valor_aplicado=applied,
         restante=parsed_total - applied,
         valor_entregue=tendered,
@@ -351,8 +364,8 @@ def _receipt_signature(
         sale_id,
         str(total),
         reason,
-        [[form, str(applied), str(tendered), str(change)] + ([snapshot] if snapshot else [])
-         for form, applied, tendered, change, snapshot in payments],
+        [[form, str(applied), str(tendered), str(change)] + ([snapshot] if snapshot else []) + ([channel] if channel else [])
+         for form, applied, tendered, change, snapshot, channel in payments],
     ]
     return hashlib.sha256(
         json.dumps(payload, ensure_ascii=False, separators=(',', ':')).encode('utf-8'),
@@ -500,8 +513,10 @@ def registrar_recebimento(
                     valor_entregue=tendered,
                     troco=change,
                     cotacao_cartao=snapshot,
+                    canal_pix=channel,
+                    taxa_pix=PagamentoVenda.calcular_taxa_pix(applied, channel),
                 )
-                for form, applied, tendered, change, snapshot in normalized
+                for form, applied, tendered, change, snapshot, channel in normalized
             ])
             from financeiro.services import (
                 FinanceOperationError,
@@ -612,7 +627,7 @@ def registrar_recebimento_troca(
         reason=reason,
         payments=[
             (form, applied, tendered, change)
-            for form, applied, tendered, change, _ in normalized
+            for form, applied, tendered, change, _, _channel in normalized
         ],
     )
 
@@ -651,7 +666,7 @@ def registrar_recebimento_troca(
                     valor_entregue=tendered,
                     troco=change,
                 )
-                for form, applied, tendered, change, _snapshot in normalized
+                for form, applied, tendered, change, _snapshot, _channel in normalized
             ])
             from financeiro.services import (
                 FinanceOperationError,

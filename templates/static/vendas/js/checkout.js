@@ -154,6 +154,24 @@ document.addEventListener('DOMContentLoaded', function () {
             const amount = row.querySelector('[name="valor_aplicado"]');
             const tendered = row.querySelector('[name="valor_entregue"]');
             const cash = method.value === 'DINHEIRO';
+            const pixField = row.querySelector('[name="canal_pix"]');
+            if (pixField) {
+                const pix = method.value === 'PIX';
+                pixField.closest('.form-group').hidden = !pix;
+                pixField.required = pix;
+                if (!pix) pixField.value = '';
+                const group = pixField.closest('[data-pix-channel]');
+                const preview = group.querySelector('[data-pix-preview]');
+                if (preview) {
+                    const gross = applied(row);
+                    const points = pixField.value === 'maquininha' ? Number(group.dataset.maquininhaPb) : 0;
+                    const fee = Math.floor((gross * points + 5000) / 10000);
+                    preview.hidden = !pix || !pixField.value || gross <= 0;
+                    preview.textContent = preview.hidden ? '' :
+                        'Taxa ' + (points / 100).toFixed(2).replace('.', ',') + '% · ' + money(fee)
+                        + ' | Líquido da loja ' + money(gross - fee);
+                }
+            }
             const terms = row.querySelector('[data-card-terms]');
             const card = Boolean(terms && method.value.startsWith('CARTAO_'));
             if (terms) {
@@ -277,7 +295,7 @@ document.addEventListener('DOMContentLoaded', function () {
             tendered.dataset.manual = 'false';
             changed(false);
         });
-        row.querySelectorAll('[data-card-terms] select').forEach(field => {
+        row.querySelectorAll('[data-card-terms] select, [name="canal_pix"]').forEach(field => {
             field.addEventListener('change', () => changed(false));
         });
         amount.addEventListener('input', () => changed(false));

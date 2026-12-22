@@ -58,6 +58,22 @@ class PagamentosDivididosTests(TestCase):
             idempotency_key=key,
         )
 
+    def test_canal_pix_identifica_pagamento_e_impede_reenvio_com_outro_canal(self):
+        sale = self.sale()
+        line = {"forma": "PIX", "valor_aplicado": "100.00", "canal_pix": "qrcode"}
+        self.receive(sale, [line])
+        self.assertEqual(PagamentoVenda.objects.get().get_canal_pix_display(), "QR Code direto")
+        self.assertFalse(self.receive(sale, [line]).created)
+        with self.assertRaises(CaixaOperationError):
+            self.receive(sale, [dict(line, canal_pix="maquininha")])
+
+    def test_canal_pix_invalido_ou_em_branco_bloqueia_recebimento(self):
+        sale = self.sale()
+        for channel in ("", "outro"):
+            with self.subTest(channel=channel), self.assertRaises(CaixaOperationError):
+                self.receive(sale, [{"forma": "PIX", "valor_aplicado": "100", "canal_pix": channel}])
+        self.assertFalse(PagamentoVenda.objects.exists())
+
     def test_dinheiro_pix_registra_parcelas_e_troco_somente_no_dinheiro(self):
         """Given venda de 100; When aplicar 40 dinheiro e 60 Pix; Then troco é 10."""
         sale = self.sale()

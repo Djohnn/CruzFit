@@ -519,7 +519,8 @@ def confirmar_pix(
     movement = _business_date(confirmation_date)
     normalized_reason = _required_text(reason, 'um motivo', 500)
     key = _key(idempotency_key)
-    value = _money(source.valor_aplicado, 'o valor do Pix', positive=True)
+    value = _money(source.liquido_pix if isinstance(source, PagamentoVenda) else source.valor_aplicado,
+                   'o valor líquido do Pix', positive=True)
     signature = _signature([
         'CONFIRMAR_PIX_TROCA' if isinstance(source, PagamentoTroca) else 'CONFIRMAR_PIX',
         actor.pk, source.pk, resolved.pk, str(value),

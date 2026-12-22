@@ -54,7 +54,7 @@
         {% if recebimento %}
         <section class="cash-receipt-summary" aria-labelledby="cash-receipt-heading">
             <h3 id="cash-receipt-heading">Recebimento da sessão #{{ recebimento.sessao_id }}</h3>
-            <ul>{% for pagamento in recebimento.pagamentos.all %}<li>{{ pagamento.get_forma_display }}: R$ {{ pagamento.valor_aplicado|floatformat:'2g' }}{% if pagamento.forma == 'DINHEIRO' %} · entregue R$ {{ pagamento.valor_entregue|floatformat:2 }} · troco R$ {{ pagamento.troco|floatformat:2 }}{% elif pagamento.cotacao_cartao %} · {% include 'venda_cotacao_cartao.html' with cartao=pagamento.cotacao_cartao only %}{% endif %}</li>{% empty %}<li>Sem cobrança</li>{% endfor %}</ul>
+            <ul>{% for pagamento in recebimento.pagamentos.all %}<li>{{ pagamento.get_forma_display }}{% if pagamento.canal_pix %} · {{ pagamento.get_canal_pix_display }}{% endif %}: R$ {{ pagamento.valor_aplicado|floatformat:'2g' }}{% if pagamento.forma == 'DINHEIRO' %} · entregue R$ {{ pagamento.valor_entregue|floatformat:2 }} · troco R$ {{ pagamento.troco|floatformat:2 }}{% elif pagamento.cotacao_cartao %} · {% include 'venda_cotacao_cartao.html' with cartao=pagamento.cotacao_cartao only %}{% endif %}</li>{% empty %}<li>Sem cobrança</li>{% endfor %}</ul>
         </section>
         {% endif %}
     </section>

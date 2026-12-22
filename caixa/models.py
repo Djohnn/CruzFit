@@ -1,6 +1,6 @@
 """Registros próprios de Caixa; a abertura preserva autoria e pedido original."""
 
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
@@ -100,6 +100,22 @@ class PagamentoVenda(models.Model):
         'CARTAO_CREDITO': 'CREDITO',
         'CARTAO_DEBITO': 'DEBITO',
     }
+    TAXA_PIX_MAQUININHA_PB = 49
+    taxa_pix = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('0.00'))
+
+    @classmethod
+    def calcular_taxa_pix(cls, valor, canal):
+        if canal != 'maquininha':
+            return Decimal('0.00')
+        return (valor * cls.TAXA_PIX_MAQUININHA_PB / 10000).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+
+    @property
+    def liquido_pix(self):
+        return self.valor_aplicado - self.taxa_pix
+
+    CANAIS_PIX = (('maquininha', 'Maquininha'), ('qrcode', 'QR Code direto'))
+    canal_pix = models.CharField(max_length=12, choices=CANAIS_PIX, blank=True, default='')
+
     FORMAS_CHECKOUT = (
         ('DINHEIRO', 'Dinheiro'),
         ('PIX', 'Pix'),
