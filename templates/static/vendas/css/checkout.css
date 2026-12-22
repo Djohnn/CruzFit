@@ -126,15 +126,15 @@ body:has(.checkout-review-dialog[open]) { overflow: hidden; }
 .cash-checkout .sale-item-discount .form-control { padding-inline: .35rem; }
 .cash-checkout .sale-line-item > .sale-remove-button { justify-self: end; }
 
-@container (min-width: 630px) {
+@container (min-width: 720px) {
     .cash-checkout .sale-line-item {
-        grid-template-columns: minmax(10rem, 1fr) 4rem 4.5rem 9.1rem 5rem auto;
-        gap: .5rem;
+        grid-template-columns: minmax(7rem, 1fr) 4.75rem max-content 9.1rem max-content auto;
+        gap: .5rem 1.25rem;
     }
     .cash-checkout .sale-item-discount { grid-column: auto; }
 }
 
-@container (max-width: 629px) {
+@container (max-width: 719px) {
     .cash-checkout .sale-line-item {
         grid-template-columns: repeat(3, minmax(0, 1fr));
         gap: .45rem .65rem;
@@ -174,3 +174,18 @@ body:has(.checkout-review-dialog[open]) { overflow: hidden; }
 }
 .cash-checkout .charge-preview span { display: flex; justify-content: space-between; gap: .75rem; }
 .cash-checkout .charge-preview strong { text-align: right; font-variant-numeric: tabular-nums; }
+
+.cash-checkout .sale-line-item .sale-remove-button,
+.cash-checkout .cash-payment-row .payment-remove-button,
+.cash-checkout .cash-payment-row .payment-remaining-button {
+    width: fit-content;
+    min-height: 24px;
+    height: auto;
+    padding: 2px 6px;
+    font-size: .75rem;
+    line-height: 1.25;
+    align-self: end;
+}
+.cash-checkout .cash-payment-row .payment-remaining-button,
+.cash-checkout .cash-payment-row .payment-remove-button { width: 6rem; justify-self: start; }
+.cash-checkout [data-pix-channel] { grid-column: 1 / -1; }
