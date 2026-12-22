@@ -80,6 +80,19 @@ class InstallationSecretTests(TestCase):
 
 
 class SettingsSecurityTests(SimpleTestCase):
+    def test_manual_card_confirmation_follows_card_registration_with_debug_off(self):
+        for flag in ('0', '1'):
+            with self.subTest(flag=flag):
+                env = {**os.environ, 'CRUZFIT_DEVELOPMENT': '0', 'CRUZFIT_REGISTRO_CARTAO_TON': flag,
+                       'DJANGO_SECRET_KEY': 'disposable-test-secret-key'}
+                env.pop('CRUZFIT_TERMINAL_TESTE', None)
+                result = subprocess.run(
+                    [sys.executable, '-c', 'from cruzfit import settings as s; '
+                     'print(s.DEBUG, s.REGISTRO_CARTAO_TON, s.CONFIRMACAO_TERMINAL)'],
+                    env=env, cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, check=True,
+                )
+                self.assertEqual(result.stdout.strip(), f"False {flag == '1'} {flag == '1'}")
+
     def test_distribution_defaults_to_debug_off_and_development_is_opt_in(self) -> None:
         script = (
             "import cruzfit.settings as s; "

@@ -3,6 +3,8 @@ setlocal EnableExtensions
 title Cruz Fit - Iniciar sistema
 cd /d "%~dp0"
 
+if not defined CRUZFIT_REGISTRO_CARTAO_TON set "CRUZFIT_REGISTRO_CARTAO_TON=1"
+
 set "RUNTIME=%~dp0.runtime"
 set "PYTHON_EXE=%RUNTIME%\Scripts\python.exe"
 
