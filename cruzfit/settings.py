@@ -35,6 +35,9 @@ else:
 # Cruz Fit is intentionally a local development application. It must not be
 # exposed directly to the internet.
 DEBUG = os.environ.get('CRUZFIT_DEVELOPMENT') == '1'
+REGISTRO_CARTAO_TON = DEBUG and os.environ.get('CRUZFIT_REGISTRO_CARTAO_TON') == '1'
+CONFIRMACAO_TERMINAL = REGISTRO_CARTAO_TON and os.environ.get('CRUZFIT_TERMINAL_TESTE') == '1'
+SIMULADOR_CARTAO_TON = os.environ.get('CRUZFIT_SIMULADOR_CARTAO_TON') == '1'
 
 ALLOWED_HOSTS = ['localhost', '127.0.0.1', '[::1]']
 LOCAL_DEVELOPMENT_ONLY = True

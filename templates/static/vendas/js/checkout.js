@@ -22,7 +22,9 @@ document.addEventListener('DOMContentLoaded', function () {
         }).observe(navigation);
     }
     function units(value) {
-        const match = String(value).replace(',', '.').match(/^(\d+)(?:\.(\d{0,2}))?$/);
+        let raw = String(value).trim();
+        if (/^\d{1,3}(?:\.\d{3})+,\d{1,2}$/.test(raw)) raw = raw.replace(/\./g, '');
+        const match = raw.replace(',', '.').match(/^(\d+)(?:\.(\d{0,2}))?$/);
         return match ? Number(match[1]) * 100 + Number((match[2] || '').padEnd(2, '0')) : 0;
     }
     function roundedRatio(numerator, denominator) {
@@ -88,7 +90,22 @@ document.addEventListener('DOMContentLoaded', function () {
             const amount = row.querySelector('[name="valor_aplicado"]');
             const tendered = row.querySelector('[name="valor_entregue"]');
             const cash = method.value === 'DINHEIRO';
-            method.setCustomValidity(method.value && rows.some(other => other !== row && other.querySelector('select').value === method.value)
+            const terms = row.querySelector('[data-card-terms]');
+            const card = Boolean(terms && method.value.startsWith('CARTAO_'));
+            if (terms) {
+                terms.hidden = !card;
+                const installments = terms.querySelector('[name="parcelas_cartao"]');
+                const debit = method.value === 'CARTAO_DEBITO';
+                for (const option of installments.options) {
+                    option.disabled = debit && Number(option.value) > 1;
+                }
+                if (debit) installments.value = '1';
+                terms.querySelectorAll('select').forEach(field => {
+                    field.required = card;
+                    if (!card) field.value = '';
+                });
+            }
+            method.setCustomValidity(!card && method.value && rows.some(other => other !== row && other.querySelector('select').value === method.value)
                 ? 'Esta forma já foi adicionada.' : '');
             tendered.closest('.form-group').hidden = !cash;
             amount.required = Boolean(method.value) && totals.total > 0;
@@ -195,6 +212,9 @@ document.addEventListener('DOMContentLoaded', function () {
             tendered.dataset.manual = 'false';
             changed(false);
         });
+        row.querySelectorAll('[data-card-terms] select').forEach(field => {
+            field.addEventListener('change', () => changed(false));
+        });
         amount.addEventListener('input', () => changed(false));
         tendered.addEventListener('input', function () { tendered.dataset.manual = 'true'; changed(false); });
         row.querySelector('.payment-remaining-button').addEventListener('click', function () { fillRemaining(row); changed(false); });
@@ -228,7 +248,8 @@ document.addEventListener('DOMContentLoaded', function () {
     document.getElementById('add-payment').addEventListener('click', () => addPayment(''));
     paymentMethods.forEach(button => {
         button.addEventListener('click', function () {
-            const row = paymentRows().find(candidate => candidate.querySelector('select').value === button.dataset.paymentMethod);
+            const distinctCard = paymentTemplate.querySelector('[data-card-terms]') && button.dataset.paymentMethod.startsWith('CARTAO_');
+            const row = distinctCard ? null : paymentRows().find(candidate => candidate.querySelector('select').value === button.dataset.paymentMethod);
             if (row) row.querySelector('[name="valor_aplicado"]').focus();
             else addPayment(button.dataset.paymentMethod);
         });

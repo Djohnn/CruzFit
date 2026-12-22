@@ -3,7 +3,7 @@ from datetime import date
 from decimal import Decimal
 from unittest.mock import patch
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
@@ -93,6 +93,127 @@ class TrocaIntegracaoAtualTests(TestCase):
             confirmation_date=timezone.localdate(), reason="Pix confirmado", idempotency_key="pix-original")
         self.assertEqual(calcular_saldo(account), Decimal("80"))
         self.assertEqual(EstornoPixTroca.objects.count(), 1)
+
+    def sale_parcelada(self, unidades=1):
+        return finalizar_venda(actor=self.manager, sessao=self.session,
+            product_ids=[str(self.original.pk)], quantities=[str(unidades)], discount="0",
+            pagamentos=[{"forma": "CARTAO_CREDITO", "valor_aplicado": str(100 * unidades),
+                         "parcelas_cartao": "3", "politica_cartao": "repasse", "bandeira_cartao": "mastercard"}],
+            motivo="Venda parcelada", idempotency_key="parcelada").sale
+
+    @override_settings(REGISTRO_CARTAO_TON=True)
+    def test_fechamento_separa_base_comercial_e_bruto_autorizado(self):
+        from caixa.queries import resumo_cobrancas_cartao
+
+        self.sale_parcelada()
+        totais = resumo_cobrancas_cartao(self.session)
+        self.assertEqual(totais, {
+            'quantidade': 1, 'base': Decimal('100.00'), 'bruto': Decimal('112.66'),
+            'acrescimo': Decimal('12.66'), 'taxa_estimada': Decimal('12.66'),
+            'liquido_estimado': Decimal('100.00'),
+        })
+
+    @override_settings(REGISTRO_CARTAO_TON=True)
+    def test_troca_reserva_parcial_ate_confirmacao_da_operadora(self):
+        from financeiro.models import ConferenciaRestituicaoCartao
+        sale = self.sale_parcelada()
+        self.exchange(sale, self.cheaper)
+        pending = ConferenciaRestituicaoCartao.objects.get()
+        self.assertEqual(pending.total, Decimal("22.53"))
+        self.assertEqual(pending.recebivel.valor_pendente, Decimal("112.66"))
+        self.client.force_login(self.manager)
+        def conferir_paginas(pago, pendente):
+            for rota in ("vendas:venda_detalhe", "vendas:venda_comprovante"):
+                resposta = self.client.get(reverse(rota, args=[sale.pk]))
+                self.assertEqual(resposta.status_code, 200)
+                resumo, = resposta.context["resumo_reversoes"]
+                self.assertEqual(resumo["base"], Decimal("20"))
+                self.assertEqual(resumo["devido"], Decimal("22.53"))
+                self.assertEqual(resumo["pago"], Decimal(pago))
+                self.assertEqual(resumo["pendente"], Decimal(pendente))
+                self.assertContains(resposta, "Falta devolver")
+
+        conferir_paginas("0", "22.53")
+        url = reverse('financeiro:restituicao_cartao', args=[pending.pk])
+        payload = {'via': 'operadora', 'referencia': 'ref-teste', 'valor': '22,53'}
+        self.client.post(url, {**payload, 'valor': '20'})
+        self.assertEqual(pending.recebivel.valor_pendente, Decimal("112.66"))
+        for _ in range(2):
+            self.assertEqual(self.client.post(url, payload).status_code, 302)
+        conferir_paginas("22.53", "0")
+        self.assertContains(self.client.get(reverse('vendas:venda_detalhe', args=[sale.pk])),
+                            'Estorno confirmado pela operadora')
+        self.assertEqual(pending.recebivel.valor_pendente, Decimal("90.13"))
+        self.assertFalse(RecebivelCartao.objects.get().cancelado)
+
+    @override_settings(REGISTRO_CARTAO_TON=True)
+    def test_devolucao_parcial_outra_via_preserva_recebivel(self):
+        from caixa.models import PendenciaDevolucaoVenda
+        from caixa.services import registrar_restituicao
+        from financeiro.models import ConferenciaRestituicaoCartao
+        from financeiro.services import confirmar_restituicao_cartao
+        from vendas.services import devolver_venda
+        sale = self.sale_parcelada(2)
+        devolver_venda(actor=self.manager, sale_id=sale.pk, item_ids=[str(sale.itens.get().pk)],
+                       quantities=['1'], reason='Devolução de uma peça', idempotency_key='dev-1')
+        self.assertFalse(RecebivelCartao.objects.get().cancelado)
+        registrar_restituicao(actor=self.manager, sessao=self.session, pendencia_devolucao=PendenciaDevolucaoVenda.objects.get(),
+                              motivo='Conferir restituição', idempotency_key='res-1', confirmacao_manual=True)
+        pending = ConferenciaRestituicaoCartao.objects.get()
+        conta = self.account()
+        for _ in range(2):
+            confirmar_restituicao_cartao(self.manager, pending.pk, 'PIX-QA', pending.total, conta_saida=conta.pk)
+        self.assertEqual(conta.lancamentos.count(), 1)
+        self.assertEqual(calcular_saldo(conta), -pending.total)
+        self.assertEqual(pending.recebivel.valor_pendente, pending.recebivel.valor_bruto)
+
+    @override_settings(REGISTRO_CARTAO_TON=True)
+    def test_cancelamento_total_aguarda_confirmacao(self):
+        from caixa.models import PendenciaCancelamentoVenda
+        from caixa.services import registrar_restituicao
+        from financeiro.models import ConferenciaRestituicaoCartao
+        from financeiro.services import confirmar_restituicao_cartao
+        from vendas.services import cancelar_venda
+        sale = self.sale_parcelada()
+        cancelar_venda(actor=self.manager, sale_id=sale.pk, reason='Cancelamento', idempotency_key='cancelar-1')
+        self.assertFalse(RecebivelCartao.objects.get().cancelado)
+        registrar_restituicao(actor=self.manager, sessao=self.session, pendencia_cancelamento=PendenciaCancelamentoVenda.objects.get(),
+                              motivo='Solicitado', idempotency_key='res-1', confirmacao_manual=True)
+        pending = ConferenciaRestituicaoCartao.objects.get()
+        confirmar_restituicao_cartao(self.manager, pending.pk, 'REF-INTEGRAL', '112,66')
+        self.assertTrue(RecebivelCartao.objects.get().cancelado)
+        self.assertEqual(pending.recebivel.valor_pendente, Decimal('0'))
+
+    @override_settings(REGISTRO_CARTAO_TON=True)
+    def test_troca_parcelada_sem_diferenca(self):
+        sale = self.sale_parcelada()
+        self.exchange(sale, self.equal)
+        self.assertEqual(RecebivelCartao.objects.get().valor_pendente, Decimal("112.66"))
+        self.assertFalse(PagamentoTroca.objects.exists())
+
+    @override_settings(REGISTRO_CARTAO_TON=True)
+    def test_troca_parcelada_complemento_pix(self):
+        sale = self.sale_parcelada()
+        self.exchange(sale, self.more_expensive, [{'forma': 'PIX', 'valor_aplicado': '30'}])
+        self.assertEqual(PagamentoTroca.objects.get().valor_aplicado, Decimal('30'))
+        self.assertEqual(RecebivelCartao.objects.get().valor_pendente, Decimal('112.66'))
+
+    @override_settings(REGISTRO_CARTAO_TON=True)
+    def test_restituicao_depois_do_deposito(self):
+        from financeiro.models import ConferenciaRestituicaoCartao
+        from financeiro.services import confirmar_restituicao_cartao
+        sale = self.sale_parcelada()
+        account = self.account()
+        receivable = RecebivelCartao.objects.get()
+        liquidar_cartao(actor=self.manager, account=account, deposit_date=timezone.localdate(),
+            operator_reference="Depósito", installments=[{'recebivel_id': receivable.pk, 'taxas': '12,66'}],
+            reason="Conferido", idempotency_key="dep", valor_no_extrato='100')
+        self.exchange(sale, self.cheaper)
+        self.assertEqual(calcular_saldo(account), Decimal('100'))
+        pending = ConferenciaRestituicaoCartao.objects.get()
+        confirmar_restituicao_cartao(self.manager, pending.pk, 'EST-POS', '22,53')
+        self.assertEqual(calcular_saldo(account), Decimal('77.47'))
+        self.assertEqual(account.lancamentos.count(), 2)
 
     def test_partial_card_refund_keeps_remaining_receivable(self):
         """Given unsettled card 100; When refunding 20; Then settle remaining 80, not zero or 100."""

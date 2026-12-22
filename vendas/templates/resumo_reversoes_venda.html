@@ -1,0 +1,10 @@
+{% if resumo_reversoes %}
+<section aria-label="Restituições"><h2>Restituições</h2>
+{% for r in resumo_reversoes %}<article><h3>{{ r.origem }}</h3>
+<dl class="receipt-payment-values">
+<div><dt>Diferença comercial</dt><dd>R$ {{ r.base|floatformat:"2g" }}</dd></div>
+<div><dt>Valor total a restituir</dt><dd>{% if r.apurado %}R$ {{ r.devido|floatformat:"2g" }}{% else %}A apurar no Caixa{% endif %}</dd></div>
+<div><dt>Já devolvido</dt><dd>R$ {{ r.pago|floatformat:"2g" }}</dd></div>
+{% if r.apurado %}<div><dt>Falta devolver</dt><dd>R$ {{ r.pendente|floatformat:"2g" }}</dd></div>{% endif %}
+</dl>{% for estado in r.estados %}<p>{{ estado }}</p>{% endfor %}
+</article>{% endfor %}</section>{% endif %}

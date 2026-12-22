@@ -41,7 +41,7 @@
 
         {% if ja_restituida %}
             <div class="cash-refund-status" role="status">
-                <h3>Restituição concluída</h3>
+                <h3>{% if cartao_cotado %}Restituição registrada no Caixa{% else %}Restituição concluída{% endif %}</h3>{% if cartao_cotado %}<p>Confira a execução por cobrança no Financeiro.</p>{% endif %}
                 <p>Registrada na sessão #{{ ja_restituida.sessao_id }} por {{ ja_restituida.responsavel.get_full_name|default:ja_restituida.responsavel.username }}.</p>
                 <p>Motivo: {{ ja_restituida.motivo }}</p>
             </div>
@@ -58,7 +58,7 @@
                 </div>
                 <label class="refund-confirmation" for="refund-manual-confirmation">
                     <input id="refund-manual-confirmation" type="checkbox" name="confirmacao_manual" value="1" {% if confirmacao_manual %}checked{% endif %}>
-                    <span>Confirmo que entreguei o dinheiro e realizei manualmente a restituição de Pix ou cartão conforme as parcelas acima.</span>
+                    <span>{% if cartao_cotado %}Confirmo a distribuição da restituição. Para cartão com taxa registrada, confira o valor com acréscimo e registre o comprovante no Financeiro. Confirme dinheiro e Pix somente após a entrega.{% else %}Confirmo que entreguei o dinheiro e realizei manualmente a restituição de Pix ou cartão conforme as parcelas acima.{% endif %}</span>
                 </label>
                 <div class="cash-actions">
                     <a class="btn btn-outline-light" href="{% url 'vendas:venda_detalhe' pendencia.recebimento.venda_id %}">Cancelar</a>

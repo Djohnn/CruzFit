@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block 'title' %}Conferir maquininha | Cruz Fit{% endblock %}
+{% block 'body' %}
+<main class="container" id="conteudo" tabindex="-1">
+<h1>Conferir maquininha</h1>
+<p>Pedido #{{ pedido.pk }} · Caixa #{{ pedido.sessao_id }}</p>
+{% for message in messages %}<p role="status">{{ message }}</p>{% endfor %}
+{% for linha in pedido.cobrancas.all %}
+<section><h2>Cobrança {{ linha.posicao }} · {{ linha.cotacao.bandeira|upper }}</h2>
+<p>{{ linha.cotacao.quantidade }}x · Cobrar R$ {{ linha.cotacao.bruto|floatformat:'2g' }}</p>
+<form method="post">{% csrf_token %}
+<input type="hidden" name="linha" value="{{ linha.pk }}"><input type="hidden" name="versao" value="{{ linha.versao }}">
+{% if linha.estado == 'pendente' %}
+<button class="btn btn-primary" name="acao" value="iniciar">Iniciar tentativa na maquininha</button>
+{% elif linha.estado == 'incerta' %}
+<p><strong>Aguardando conferência.</strong> Consulte a última transação na maquininha antes de qualquer nova tentativa.</p>
+<label>Referência da transação aprovada ou evidência da recusa <input class="form-control" name="evidencia" maxlength="100" required></label>
+<button class="btn btn-primary" name="acao" value="aprovar">Confirmar aprovação</button>
+<button class="btn btn-outline-light" name="acao" value="recusar">Registrar recusa confirmada</button>
+{% elif linha.estado == 'recusada' %}
+<p>Recusa registrada.</p><button class="btn btn-outline-light" name="acao" value="nova_tentativa">Preparar nova tentativa</button>
+{% else %}<p>Aprovada · Referência {{ linha.referencia }}</p>{% endif %}
+</form></section>{% endfor %}
+{% if pronto %}<form method="post">{% csrf_token %}<button class="btn btn-primary" name="acao" value="concluir">Concluir venda já autorizada</button></form>{% endif %}
+<form method="post">{% csrf_token %}<button class="btn btn-outline-light" name="acao" value="desistir">Encerrar pedido sem cobrança aprovada</button></form>
+<a href="{% url 'vendas:registrar_venda' %}">Voltar ao caixa de venda</a>
+</main>{% endblock %}

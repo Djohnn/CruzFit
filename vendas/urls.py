@@ -1,10 +1,12 @@
 from django.urls import path
 
-from . import troca_views, views
+from . import terminal_views, troca_views, views
 
 urlpatterns = [
     path('', views.vendas, name='vendas'),
+    path('terminal/<int:pk>/', terminal_views.terminal, name='terminal'),
     path('nova/', views.registrar_venda, name='registrar_venda'),
+    path('simular-cartao/', views.simular_cartao, name='simular_cartao'),
     path('<int:pk>/', views.venda_detalhe, name='venda_detalhe'),
     path('<int:pk>/comprovante/', views.venda_comprovante,
          name='venda_comprovante'),

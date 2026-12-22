@@ -5,7 +5,7 @@ from datetime import timedelta
 from decimal import Decimal
 
 from django.contrib.auth import get_user_model
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
@@ -39,6 +39,18 @@ class CaixaInterfaceTests(TestCase):
             idempotency_key=key,
         ).sessao
 
+    def test_checkout_exibe_simulador_somente_com_configuracao_de_teste(self):
+        self.open_session()
+        url = reverse('vendas:registrar_venda')
+        with override_settings(SIMULADOR_CARTAO_TON=False):
+            self.assertNotContains(self.client.get(url), 'id="simulador-cartao"')
+        with override_settings(SIMULADOR_CARTAO_TON=True):
+            response = self.client.get(url)
+            self.assertContains(response, 'id="simulador-cartao"')
+            self.assertContains(response, reverse('vendas:simular_cartao'))
+            self.assertContains(response, 'Crédito 4x')
+            self.assertNotContains(response, 'Crédito 5x')
+
     def payment_payload(self, *, action="revisar", key="venda-interface"):
         return {
             "acao": action,
@@ -50,6 +62,53 @@ class CaixaInterfaceTests(TestCase):
             "valor_entregue": ["50.00", ""],
             "chave_idempotencia": key,
         }
+
+    @override_settings(REGISTRO_CARTAO_TON=True, CONFIRMACAO_TERMINAL=True)
+    def test_recupera_aprovacao_por_cobranca(self):
+        from caixa.models import EventoTerminal, PedidoTerminal
+        from financeiro.models import RecebivelCartao
+
+        self.open_session()
+        url = reverse("vendas:registrar_venda")
+        payload = self.payment_payload()
+        payload.update(forma_parcela=['CARTAO_CREDITO'] * 2, valor_entregue=['', ''],
+                       bandeira_cartao=['mastercard', 'elo'], parcelas_cartao=['3', '4'],
+                       politica_cartao=['repasse', 'loja'])
+        review = self.client.post(url, payload)
+        payload.update(acao='confirmar', revisao_confirmada='1', total_confirmado='100.00',
+                       assinatura_revisao=review.context['assinatura_revisao'])
+        response = self.client.post(url, payload)
+        pedido = PedidoTerminal.objects.get()
+        path = reverse('vendas:terminal', args=[pedido.pk])
+        self.assertRedirects(response, path)
+        self.assertRedirects(self.client.post(url, payload), path)
+        a, b = pedido.cobrancas.all()
+
+        def post(line, version, action, evidence=''):
+            return self.client.post(path, {'linha': line.pk, 'versao': version, 'acao': action,
+                                           'evidencia': evidence}, follow=True)
+
+        post(a, 0, 'iniciar')
+        post(a, 1, 'aprovar', 'TESTE-A')
+        post(b, 0, 'iniciar')
+        self.assertContains(self.client.get(url), 'Recuperar cobrança')
+        self.assertContains(post(b, 0, 'iniciar'), 'operação já mudou')
+        self.assertContains(self.client.post(path, {'acao': 'concluir'}, follow=True), 'Confira')
+        self.assertFalse(RecebivelCartao.objects.exists())
+        self.assertFalse(Venda.objects.exists())
+        self.assertContains(post(b, 1, 'aprovar', 'TESTE-A'), 'outra cobrança')
+        post(b, 1, 'recusar', 'Terminal confirmou recusa')
+        post(b, 2, 'nova_tentativa')
+        post(b, 3, 'iniciar')
+        self.assertContains(post(b, 1, 'aprovar', 'STALE'), 'operação já mudou')
+        post(b, 4, 'aprovar', 'TESTE-B')
+        final = self.client.post(path, {'acao': 'concluir'})
+        sale = Venda.objects.get()
+        self.assertRedirects(final, reverse('vendas:venda_detalhe', args=[sale.pk]))
+        self.assertEqual(self.client.post(path, {'acao': 'concluir'}).url, final.url)
+        self.assertEqual(RecebivelCartao.objects.count(), 2)
+        self.assertEqual(EventoTerminal.objects.filter(cobranca=a).count(), 2)
+        self.assertEqual(EventoTerminal.objects.filter(cobranca=b).count(), 5)
 
     def test_aviso_de_fechamento_em_sessao_de_dia_anterior(self):
         sessao = self.open_session()
@@ -91,7 +150,12 @@ class CaixaInterfaceTests(TestCase):
         altered = dict(payload, forma_parcela=["CARTAO_DEBITO", "CARTAO_CREDITO"])
         self.assertContains(self.client.post(url, altered), "mudaram após a revisão")
         self.assertFalse(Venda.objects.exists())
-        self.assertEqual(self.client.post(url, payload).status_code, 302)
+        original = self.client.post(url, payload)
+        self.assertEqual(original.status_code, 302)
+        replay = self.client.post(url, payload)
+        self.assertEqual(replay.status_code, 302)
+        self.assertEqual(replay.url, original.url)
+        self.assertEqual(Venda.objects.count(), 1)
 
         self.assertEqual(Venda.objects.get().forma_pagamento, "CARTAO")
         response = self.client.get(reverse("caixa:fechar"))

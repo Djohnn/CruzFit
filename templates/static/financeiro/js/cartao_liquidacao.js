@@ -3,6 +3,7 @@ const settlement = document.querySelector('.finance-card-settlement');
 if (settlement) {
     const rows = [...settlement.querySelectorAll('[data-parcela]')];
     const account = settlement.querySelector('[name="conta_id"]');
+    const statement = settlement.querySelector('[name="valor_no_extrato"]');
     const register = settlement.querySelector('[data-registrar]');
     const summary = settlement.querySelector('[data-resumo]');
     const totalGross = settlement.querySelector('[data-total-bruto]');
@@ -53,11 +54,15 @@ if (settlement) {
         totalGross.textContent = money(gross);
         totalFees.textContent = invalid ? '—' : money(fees);
         totalNet.textContent = invalid ? '—' : money(net);
-        register.disabled = !selected || invalid || net <= 0;
+        const credited = statement ? cents(statement.value) : null;
+        const mismatch = statement && credited !== net;
+        register.disabled = !selected || invalid || net <= 0 || Boolean(mismatch);
 
         if (!selected) summary.textContent = 'Selecione as parcelas para conferir o depósito.';
         else if (invalid) summary.textContent = 'Confira as taxas das parcelas selecionadas.';
         else if (net <= 0) summary.textContent = 'O total líquido precisa ser maior que zero.';
+        else if (statement && credited === null) summary.textContent = 'Informe quanto caiu na conta para conferir o depósito.';
+        else if (mismatch) summary.textContent = 'Diferença entre o extrato e o líquido calculado: ' + money(credited - net) + '.';
         else if (!account.value) summary.textContent = 'Selecione a conta de destino.';
         else summary.textContent = 'Confira o depósito em ' + account.selectedOptions[0].textContent.trim() + '.';
     }

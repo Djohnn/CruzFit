@@ -3,7 +3,7 @@ from decimal import Decimal
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.urls import reverse
 
 from caixa.models import SessaoCaixa
@@ -52,7 +52,87 @@ class FinanceViewTests(TestCase):
             idempotency_key='conta-interface',
         ).conta
 
-    def create_payment(self, form, amount='50.00', key='venda-view-recebimento'):
+    @override_settings(REGISTRO_CARTAO_TON=True)
+    def test_conferencia_deposito_com_taxa_real_diferente_da_prevista(self):
+        self.client.force_login(self.manager)
+        card = self.create_payment('CARTAO_CREDITO', amount='100.00', card_terms={
+            'bandeira_cartao': 'mastercard', 'parcelas_cartao': '3', 'politica_cartao': 'repasse',
+        })
+        receivable = RecebivelCartao.objects.get(pagamento_origem=card)
+        url = reverse('financeiro:cartao_liquidacao')
+        for page in (url, reverse('financeiro:painel')):
+            response = self.client.get(page)
+            self.assertContains(response, 'Bruto original R$ 112,66')
+            self.assertContains(response, 'Taxa prevista 11,24% · R$ 12,66')
+            self.assertContains(response, 'Líquido previsto na venda R$ 100,00')
+        payload = {
+            'recebiveis': [receivable.pk], f'taxa_{receivable.pk}': '12,00',
+            'conta_id': self.account.pk, 'data_deposito': '2026-11-15',
+            'referencia_operadora': 'QA-EXTRATO', 'motivo': 'Conferido no extrato',
+            'chave_idempotencia': 'qa-deposito', 'valor_no_extrato': '100,66',
+        }
+        for change in ({'valor_no_extrato': ''}, {'valor_no_extrato': '100,00'},
+                       {'data_deposito': '2026-11-16'}, {'data_deposito': '2026-11-14'}):
+            self.assertEqual(self.client.post(url, {**payload, **change}).status_code, 400)
+        self.assertFalse(DepositoCartao.objects.exists())
+        self.assertEqual(calcular_saldo(self.account), Decimal('500.00'))
+        for _ in range(2):
+            self.assertEqual(self.client.post(url, payload).status_code, 302)
+        self.assertEqual(DepositoCartao.objects.get().valor_liquido, Decimal('100.66'))
+        self.assertEqual(calcular_saldo(self.account), Decimal('600.66'))
+        card.refresh_from_db()
+        self.assertEqual(card.cotacao_cartao['taxa_estimada'], '12.66')
+
+    @override_settings(REGISTRO_CARTAO_TON=True)
+    def test_previsao_unica_para_parceladas_sem_credito_automatico(self):
+        self.client.force_login(self.manager)
+        for quantidade in (1, 2, 3, 4):
+            pagamento = self.create_payment('CARTAO_CREDITO', key=f'prazo-{quantidade}', card_terms={
+                'bandeira_cartao': 'mastercard', 'parcelas_cartao': str(quantidade), 'politica_cartao': 'repasse',
+            })
+            recebivel = RecebivelCartao.objects.get(pagamento_origem=pagamento)
+            self.assertEqual(recebivel.data_prevista_deposito, date(2026, 12, 15) if quantidade > 1 else None)
+
+        for rota in ('financeiro:painel', 'financeiro:cartao_liquidacao'):
+            self.assertContains(self.client.get(reverse(rota)), 'Depósito único previsto para 15/12/2026', count=3)
+        with patch('django.utils.timezone.now', return_value=datetime(2026, 12, 16, 15, tzinfo=UTC)):
+            self.assertEqual(RecebivelCartao.objects.count(), 4)
+            self.assertFalse(DepositoCartao.objects.exists())
+            self.assertEqual(calcular_saldo(self.account), Decimal('500.00'))
+
+    @override_settings(REGISTRO_CARTAO_TON=True)
+    def test_alerta_parcelado_dura_do_trigesimo_dia_ate_a_liquidacao(self):
+        from datetime import timedelta
+
+        from financeiro.queries import cobrancas_parceladas_a_conferir
+
+        card = self.create_payment('CARTAO_CREDITO', amount='100.00', card_terms={
+            'bandeira_cartao': 'mastercard', 'parcelas_cartao': '3', 'politica_cartao': 'repasse',
+        })
+        item = RecebivelCartao.objects.get(pagamento_origem=card)
+        hoje = NOVEMBER_OPERATION_TIME.date()
+        item.data_aprovacao = hoje - timedelta(days=30)
+        item.save(update_fields=['data_aprovacao'])
+        self.assertFalse(cobrancas_parceladas_a_conferir(hoje - timedelta(days=1)).exists())
+        self.assertEqual(list(cobrancas_parceladas_a_conferir(hoje + timedelta(days=1))), [item])
+        self.client.force_login(self.manager)
+        destino = reverse('financeiro:cartao_liquidacao')
+        link = destino + f'#cobranca-{item.pk}'
+        for rota in ('home', 'financeiro:painel'):
+            resposta = self.client.get(reverse(rota))
+            self.assertContains(resposta, link)
+            self.assertContains(resposta, reverse('vendas:venda_detalhe', args=[card.recebimento.venda_id]))
+        self.assertContains(self.client.get(destino), f'id="cobranca-{item.pk}"')
+        self.assertEqual(calcular_saldo(self.account), Decimal('500.00'))
+        self.assertEqual(self.client.post(destino, {
+            'recebiveis': [item.pk], f'taxa_{item.pk}': '12,66', 'conta_id': self.account.pk,
+            'data_deposito': hoje.isoformat(), 'referencia_operadora': 'deposito-teste',
+            'motivo': 'Conferido no extrato', 'chave_idempotencia': 'alerta-qa', 'valor_no_extrato': '100,00',
+        }).status_code, 302)
+        self.assertNotContains(self.client.get(reverse('home')), link)
+        self.assertFalse(cobrancas_parceladas_a_conferir().exists())
+
+    def create_payment(self, form, amount='50.00', key='venda-view-recebimento', card_terms=None):
         session = SessaoCaixa.objects.filter(aberta=True).first()
         if session is None:
             session = abrir_sessao(
@@ -73,18 +153,18 @@ class FinanceViewTests(TestCase):
             actor=self.manager,
             product_ids=[str(product.pk)],
             quantities=['1.00'],
-            payment_method=form,
+            payment_method='CARTAO' if card_terms else form,
             idempotency_key=key,
         ).sale
         receipt = registrar_recebimento(
             actor=self.manager,
             sessao=session,
             venda=sale,
-            pagamentos=[{'forma': form, 'valor_aplicado': amount}],
+            pagamentos=[{'forma': form, 'valor_aplicado': amount, **(card_terms or {})}],
             motivo='Recebimento para teste da interface',
             idempotency_key=f'recebimento-{key}',
         ).recebimento
-        return receipt.pagamentos.get(forma=form)
+        return receipt.pagamentos.get(forma='CARTAO' if card_terms else form)
 
     def test_manager_can_render_finance_panel_and_account_detail(self):
         """Given gerente; When abre Financeiro; Then vê saldo e histórico."""

@@ -105,6 +105,7 @@ def _context(
     ] or [{'product_id': '', 'quantity': ''}]
     payment_rows = payments or [{'forma': '', 'valor_aplicado': '', 'valor_entregue': ''}]
     return {
+        'cartao_cotado': PagamentoVenda.objects.filter(recebimento__venda=sale, cotacao_cartao__isnull=False).exists(),
         'venda': sale,
         'sessao': session,
         'source_rows': source_rows,

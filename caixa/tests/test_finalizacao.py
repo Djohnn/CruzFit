@@ -4,12 +4,13 @@ from decimal import Decimal
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.urls import reverse
 
 from caixa.models import RecebimentoVenda, SessaoCaixa
 from caixa.services import CaixaOperationError, abrir_sessao, finalizar_venda
 from estoque.models import BaixaEstoque, Categoria, Produto
+from financeiro.models import RecebivelCartao
 from vendas.models import ItemVenda, Venda
 
 
@@ -52,6 +53,43 @@ class FinalizacaoCaixaTests(TestCase):
             motivo="Venda para consumidor final",
             idempotency_key=key,
         )
+
+    @override_settings(REGISTRO_CARTAO_TON=True)
+    def test_registra_duas_cobrancas_cartao_com_cotacoes_distintas(self):
+        payments = [
+            {'forma': 'CARTAO_CREDITO', 'valor_aplicado': '40,00',
+             'bandeira_cartao': 'mastercard', 'parcelas_cartao': '3', 'politica_cartao': 'repasse'},
+            {'forma': 'CARTAO_CREDITO', 'valor_aplicado': '60,00',
+             'bandeira_cartao': 'elo', 'parcelas_cartao': '4', 'politica_cartao': 'loja'},
+        ]
+        result = self.finish(payments=payments)
+        first, second = result.recebimento.pagamentos.order_by('pk')
+        self.assertEqual(result.sale.total, Decimal('100.00'))
+        self.assertEqual(first.cotacao_cartao['taxa_pontos_base'], 1124)
+        self.assertEqual(first.cotacao_cartao['liquido_estimado'], '40.00')
+        self.assertEqual(len(first.cotacao_cartao['parcelas']), 3)
+        self.assertEqual(second.cotacao_cartao['taxa_pontos_base'], 1403)
+        self.assertEqual(second.cotacao_cartao['liquido_estimado'], '51.58')
+        self.assertEqual(len(second.cotacao_cartao['parcelas']), 4)
+        self.assertCountEqual(
+            RecebivelCartao.objects.values_list('valor_bruto', flat=True),
+            [Decimal(first.cotacao_cartao['bruto']), Decimal('60.00')],
+        )
+        with patch('caixa.services.cotar_cartao', side_effect=AssertionError('Replay consultou tarifa vigente')):
+            self.assertFalse(self.finish(payments=payments).created)
+        payments[0]['politica_cartao'] = 'loja'
+        with self.assertRaises(CaixaOperationError):
+            self.finish(payments=payments)
+        self.assertEqual(Venda.objects.count(), 1)
+
+    @override_settings(REGISTRO_CARTAO_TON=False)
+    def test_registro_desligado_recusa_condicoes_de_cartao(self):
+        with self.assertRaises(CaixaOperationError):
+            self.finish(payments=[
+                {'forma': 'CARTAO_CREDITO', 'valor_aplicado': '100,00',
+                 'bandeira_cartao': 'elo', 'parcelas_cartao': '4', 'politica_cartao': 'loja'},
+            ])
+        self.assertFalse(Venda.objects.exists())
 
     def test_misto_confirma_venda_recebimento_e_baixa_juntos(self):
         """Given itens e sessão aberta; When pagar dinheiro+Pix; Then persistir tudo uma vez."""

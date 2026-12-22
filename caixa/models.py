@@ -116,12 +116,15 @@ class PagamentoVenda(models.Model):
     valor_entregue = models.DecimalField(max_digits=12, decimal_places=2)
     troco = models.DecimalField(max_digits=12, decimal_places=2)
 
+    cotacao_cartao = models.JSONField(null=True, editable=False)
+
     class Meta:
         ordering = ('forma', 'pk')
         constraints = [
             models.UniqueConstraint(
                 fields=('recebimento', 'forma', 'modalidade_cartao'),
                 name='caixa_pg_forma_modalidade_unica',
+                condition=models.Q(cotacao_cartao__isnull=True),
             ),
             models.CheckConstraint(
                 check=(
@@ -159,6 +162,44 @@ class PagamentoVenda(models.Model):
 
     def __str__(self):
         return f'{self.get_forma_display()} - {self.valor_aplicado}'
+
+
+
+class PedidoTerminal(models.Model):
+    abandonado = models.BooleanField(default=False)
+    chave = models.CharField(max_length=64, unique=True)
+    sessao = models.ForeignKey(SessaoCaixa, on_delete=models.PROTECT)
+    operador = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    dados = models.JSONField()
+    revisao = models.JSONField()
+    venda = models.OneToOneField('vendas.Venda', null=True, on_delete=models.PROTECT)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['operador'], condition=models.Q(venda__isnull=True, abandonado=False),
+                                    name='terminal_pedido_pendente_operador'),
+        ]
+
+
+class CobrancaTerminal(models.Model):
+    pedido = models.ForeignKey(PedidoTerminal, related_name='cobrancas', on_delete=models.PROTECT)
+    versao = models.PositiveIntegerField(default=0)
+    posicao = models.PositiveIntegerField()
+    cotacao = models.JSONField()
+    estado = models.CharField(max_length=12, default='pendente')
+    referencia = models.CharField(max_length=100, null=True, unique=True)
+
+    class Meta:
+        ordering = ['posicao']
+        constraints = [models.UniqueConstraint(fields=['pedido', 'posicao'], name='terminal_linha_unica')]
+
+
+class EventoTerminal(models.Model):
+    cobranca = models.ForeignKey(CobrancaTerminal, on_delete=models.PROTECT)
+    operador = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    instante = models.DateTimeField(auto_now_add=True)
+    estado = models.CharField(max_length=12)
+    evidencia = models.CharField(max_length=200)
 
 
 class SuprimentoCaixa(models.Model):

@@ -2,8 +2,8 @@
 {% load static l10n %}
 {% block 'title' %}{{ titulo }} | Financeiro{% endblock %}
 {% block 'head' %}
-<link rel="stylesheet" href="{% static 'financeiro/css/financeiro.css' %}?v=liquidacao-cartao">
-<script src="{% static 'financeiro/js/cartao_liquidacao.js' %}" defer></script>
+<link rel="stylesheet" href="{% static 'financeiro/css/financeiro.css' %}?v=liquidacao-cartao-2">
+<script src="{% static 'financeiro/js/cartao_liquidacao.js' %}?v=conferencia-extrato" defer></script>
 {% endblock %}
 {% block 'body' %}
 <main id="conteudo" tabindex="-1" class="finance-page">
@@ -12,7 +12,7 @@
         <header class="finance-heading finance-heading-compact">
             <div>
                 <h1>{{ titulo }}</h1>
-                <p>Selecione as parcelas do depósito e informe quanto a operadora descontou de cada uma.</p>
+                <p>{% if conferir_cartao %}Confira as previsões abaixo. Quando o crédito aparecer no extrato, selecione as cobranças incluídas e informe a taxa efetiva de cada uma.{% else %}Selecione as parcelas do depósito e informe quanto a operadora descontou de cada uma.{% endif %}</p>
             </div>
         </header>
 
@@ -30,22 +30,23 @@
             <input type="hidden" name="chave_idempotencia" value="{{ chave_idempotencia }}">
 
             <fieldset class="finance-settlement-list">
-                <legend>Parcelas a liquidar</legend>
+                <legend>{% if conferir_cartao %}Cobranças aguardando depósito{% else %}Parcelas a liquidar{% endif %}</legend>
                 {% for parcela in parcelas_cartao %}
-                <div class="finance-settlement-row" data-parcela data-bruto="{{ parcela.bruto|unlocalize }}">
+                <div class="finance-settlement-row" id="cobranca-{{ parcela.id }}" data-parcela data-bruto="{{ parcela.bruto|unlocalize }}">
                     <label class="finance-settlement-choice">
                         <input type="checkbox" name="recebiveis" value="{{ parcela.id }}"{% if parcela.selecionada %} checked{% endif %}>
                         <span>
                             <strong>Venda #{{ parcela.venda_id }}</strong>{% if parcela.troca %} · Troca{% endif %}
-                            <small>Parcela #{{ parcela.id }}{% if parcela.modalidade %} · {{ parcela.modalidade }}{% endif %} · {{ parcela.data|date:"d/m/Y" }}</small>
+                            <small>{% if conferir_cartao %}Cobrança{% else %}Parcela{% endif %} #{{ parcela.id }}{% if parcela.modalidade %} · {{ parcela.modalidade }}{% endif %} · {{ parcela.data|date:"d/m/Y" }}</small>
+                            {% if conferir_cartao %}{% include 'financeiro/_previsao_cobranca.html' with c=parcela.cotacao previsao=parcela.previsao only %}{% endif %}
                         </span>
                     </label>
                     <div>
-                        <span class="finance-muted">Valor bruto</span>
+                        <span class="finance-muted">{% if conferir_cartao %}Bruto pendente{% else %}Valor bruto{% endif %}</span>
                         <span class="finance-money finance-settlement-value">R$ {{ parcela.bruto|floatformat:"2g" }}</span>
                     </div>
                     <div class="form-group">
-                        <label for="taxa_{{ parcela.id }}">Taxa (R$)</label>
+                        <label for="taxa_{{ parcela.id }}">{% if conferir_cartao %}Taxa efetiva do extrato (R$){% else %}Taxa (R$){% endif %}</label>
                         <input id="taxa_{{ parcela.id }}" class="form-control" name="taxa_{{ parcela.id }}" type="text" inputmode="decimal" maxlength="20" value="{{ parcela.taxa }}" data-taxa>
                     </div>
                     <div>
@@ -80,6 +81,7 @@
                 </div>
             </div>
 
+            {% if conferir_cartao %}<div class="form-group"><label for="valor-extrato">Valor líquido creditado no extrato (R$)</label><input class="form-control" id="valor-extrato" name="valor_no_extrato" inputmode="decimal" value="{{ valor_no_extrato }}" required></div>{% endif %}
             <section class="finance-settlement-summary" aria-label="Conferência do depósito" aria-live="polite">
                 <dl>
                     <div><dt>Total bruto</dt><dd data-total-bruto>R$ 0,00</dd></div>
@@ -90,7 +92,7 @@
             </section>
             <div class="finance-form-actions">
                 <a class="btn btn-outline-light" href="{% url 'financeiro:painel' %}">Cancelar</a>
-                <button class="btn btn-primary" type="submit" data-registrar>Registrar liquidação</button>
+                <button class="btn btn-primary" type="submit" data-registrar>{% if conferir_cartao %}Confirmar depósito recebido{% else %}Registrar liquidação{% endif %}</button>
             </div>
         </form>
         {% else %}

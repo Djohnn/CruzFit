@@ -4,17 +4,20 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sqlite3
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 
+from django.conf import settings
 from django.db import IntegrityError, OperationalError, connections, transaction
 from django.db.models import F, Sum
 from django.utils.formats import number_format
 
 from vendas.models import Venda, VendaCancelamento, VendaDevolucao, VendaTroca
 
+from .cotacao_cartao import CotacaoCartaoInvalida, cotar_cartao
 from .models import (
     CorteCaixa,
     FechamentoCaixa,
@@ -137,7 +140,10 @@ def _is_recoverable_sqlite_lock(error: OperationalError) -> bool:
 
 def _money(value: object, label: str) -> Decimal:
     try:
-        parsed = Decimal(str(value).strip().replace(',', '.'))
+        raw = str(value).strip()
+        if re.fullmatch(r'[0-9]{1,3}(?:\.[0-9]{3})+,[0-9]{1,2}', raw):
+            raw = raw.replace('.', '')
+        parsed = Decimal(raw.replace(',', '.'))
         if not parsed.is_finite() or not Decimal('0') <= parsed <= Decimal('9999999999.99'):
             raise ValueError
         rounded = parsed.quantize(Decimal('0.01'))
@@ -216,14 +222,44 @@ def _require_sales_operator(actor) -> None:
         raise CaixaOperationError('Usuário ativo autorizado para vendas é obrigatório.')
 
 
+PaymentLine = tuple[str, Decimal, Decimal, Decimal, dict[str, object] | None]
+CARD_FIELDS = ('bandeira_cartao', 'parcelas_cartao', 'politica_cartao')
+
+
+def _card_snapshot(line: Mapping[str, object], form: str, applied: Decimal, enabled: bool) -> dict[str, object] | None:
+    brand, count, policy = (str(line.get(field) or '').strip() for field in CARD_FIELDS)
+    if not enabled or form not in PagamentoVenda.OPCOES_CARTAO:
+        if any((brand, count, policy)):
+            raise CaixaOperationError('Condição de cartão indisponível neste pagamento.')
+        return None
+    if count not in {'1', '2', '3', '4'}:
+        raise CaixaOperationError('Selecione a quantidade de parcelas do cartão.')
+    try:
+        quote = cotar_cartao(
+            valor=applied, bandeira=brand, modalidade=PagamentoVenda.OPCOES_CARTAO[form].lower(),
+            parcelas=int(count), politica=policy,
+        )
+    except CotacaoCartaoInvalida as error:
+        raise CaixaOperationError(str(error)) from error
+    return {
+        'bandeira': brand, 'politica': policy, 'versao_tabela': quote.versao_tabela,
+        'taxa_pontos_base': quote.taxa_pontos_base,
+        'taxa_percentual': str(Decimal(quote.taxa_pontos_base) / 100).replace('.', ','),
+        'base': str(quote.base), 'bruto': str(quote.bruto), 'acrescimo': str(quote.acrescimo),
+        'taxa_estimada': str(quote.taxa_estimada), 'liquido_estimado': str(quote.liquido_estimado),
+        'parcelas': [str(value) for value in quote.parcelas], 'quantidade': int(count),
+    }
+
+
 def _normalize_payments(
-    payments: object, total: Decimal,
-) -> list[tuple[str, Decimal, Decimal, Decimal]]:
+    payments: object, total: Decimal, *, allow_card: bool = False, historical: list | None = None,
+) -> list[PaymentLine]:
     if isinstance(payments, (str, bytes)) or not isinstance(payments, Iterable):
         raise CaixaOperationError('Informe as parcelas de pagamento da venda.')
 
     allowed_forms = dict(PagamentoVenda.FORMAS_CHECKOUT) | {'CARTAO': 'Cartão'}
     grouped: dict[str, list[Decimal]] = {}
+    card_lines: list[PaymentLine] = []
     for line in payments:
         if not isinstance(line, Mapping):
             raise CaixaOperationError('Cada parcela deve informar forma e valor aplicado.')
@@ -251,14 +287,26 @@ def _normalize_payments(
                     'Nas formas Pix e cartão, o valor entregue deve ser igual ao aplicado.',
                 )
 
+        if historical is None:
+            snapshot = _card_snapshot(line, form, applied, allow_card and settings.REGISTRO_CARTAO_TON)
+        elif any(line.get(field) for field in CARD_FIELDS):
+            snapshot = historical[len(card_lines)] if len(card_lines) < len(historical) else None
+            requested = [str(line.get(field) or '').strip() for field in CARD_FIELDS]
+            if not snapshot or requested != [snapshot['bandeira'], str(snapshot['quantidade']), snapshot['politica']]:
+                raise CaixaOperationError('Essa chave de recebimento já foi usada com outros dados.')
+        else:
+            snapshot = None
+        if snapshot is not None:
+            card_lines.append((form, applied, tendered, Decimal('0.00'), snapshot))
+            continue
         amounts = grouped.setdefault(form, [Decimal('0.00'), Decimal('0.00')])
         amounts[0] += applied
         amounts[1] += tendered
 
     normalized = [
-        (form, values[0], values[1], values[1] - values[0] if form == 'DINHEIRO' else Decimal('0.00'))
+        (form, values[0], values[1], values[1] - values[0] if form == 'DINHEIRO' else Decimal('0.00'), None)
         for form, values in sorted(grouped.items())
-    ]
+    ] + card_lines
     applied_total = sum((item[1] for item in normalized), Decimal('0.00'))
     if applied_total != total:
         raise CaixaOperationError(
@@ -272,7 +320,7 @@ def _normalize_payments(
 def previsualizar_recebimento(*, payments: object, total: object) -> RecebimentoPreview:
     """Validar parcelas e calcular aplicado, restante e troco sem persistir dados."""
     parsed_total = _money(total, 'o total da venda')
-    normalized = _normalize_payments(payments, parsed_total)
+    normalized = _normalize_payments(payments, parsed_total, allow_card=True)
     applied = sum((line[1] for line in normalized), Decimal('0.00'))
     tendered = sum((line[2] for line in normalized), Decimal('0.00'))
     change = sum((line[3] for line in normalized), Decimal('0.00'))
@@ -284,7 +332,8 @@ def previsualizar_recebimento(*, payments: object, total: object) -> Recebimento
             'valor_aplicado': amount,
             'valor_entregue': amount_tendered,
             'troco': amount_change,
-        } for form, amount, amount_tendered, amount_change in normalized),
+            'cotacao_cartao': snapshot,
+        } for form, amount, amount_tendered, amount_change, snapshot in normalized),
         valor_aplicado=applied,
         restante=parsed_total - applied,
         valor_entregue=tendered,
@@ -294,7 +343,7 @@ def previsualizar_recebimento(*, payments: object, total: object) -> Recebimento
 
 def _receipt_signature(
     *, actor_id: int, session_id: int, sale_id: int, total: Decimal,
-    reason: str, payments: list[tuple[str, Decimal, Decimal, Decimal]],
+    reason: str, payments: list[PaymentLine],
 ) -> str:
     payload = [
         actor_id,
@@ -302,8 +351,8 @@ def _receipt_signature(
         sale_id,
         str(total),
         reason,
-        [[form, str(applied), str(tendered), str(change)]
-         for form, applied, tendered, change in payments],
+        [[form, str(applied), str(tendered), str(change)] + ([snapshot] if snapshot else [])
+         for form, applied, tendered, change, snapshot in payments],
     ]
     return hashlib.sha256(
         json.dumps(payload, ensure_ascii=False, separators=(',', ':')).encode('utf-8'),
@@ -390,15 +439,6 @@ def registrar_recebimento(
     except Venda.DoesNotExist as error:
         raise CaixaOperationError('A venda informada não existe.') from error
     total = _money(sale_record.total, 'o total líquido da venda')
-    normalized = _normalize_payments(pagamentos, total)
-    signature = _receipt_signature(
-        actor_id=actor.pk,
-        session_id=sessao.pk,
-        sale_id=sale_record.pk,
-        total=total,
-        reason=reason,
-        payments=normalized,
-    )
     expected_version = sessao.versao if versao_esperada is None else versao_esperada
 
     try:
@@ -406,6 +446,28 @@ def registrar_recebimento(
             existing = RecebimentoVenda.objects.select_related(
                 'sessao', 'venda', 'responsavel',
             ).filter(chave_idempotencia=key).first()
+            historical = None if existing is None else list(
+                existing.pagamentos.exclude(cotacao_cartao__isnull=True)
+                .order_by('pk').values_list('cotacao_cartao', flat=True)
+            )
+            pagamentos = list(pagamentos)
+            if settings.CONFIRMACAO_TERMINAL and not existing and any(
+                str(p.get('forma', '')).upper().startswith('CARTAO') for p in pagamentos
+            ):
+                from .models import PedidoTerminal
+                pedido = PedidoTerminal.objects.filter(chave=key, operador=actor, sessao=sessao).first()
+                if not pedido or pedido.dados['pagamentos'] != pagamentos or pedido.cobrancas.exclude(estado='aprovada').exists():
+                    raise CaixaOperationError('Confirme cada cobrança na maquininha antes de concluir.')
+                historical = list(pedido.cobrancas.values_list('cotacao', flat=True))
+            normalized = _normalize_payments(pagamentos, total, allow_card=True, historical=historical)
+            signature = _receipt_signature(
+                actor_id=actor.pk,
+                session_id=sessao.pk,
+                sale_id=sale_record.pk,
+                total=total,
+                reason=reason,
+                payments=normalized,
+            )
             if existing:
                 return _receipt_replay(existing, signature)
 
@@ -437,8 +499,9 @@ def registrar_recebimento(
                     valor_aplicado=applied,
                     valor_entregue=tendered,
                     troco=change,
+                    cotacao_cartao=snapshot,
                 )
-                for form, applied, tendered, change in normalized
+                for form, applied, tendered, change, snapshot in normalized
             ])
             from financeiro.services import (
                 FinanceOperationError,
@@ -547,7 +610,10 @@ def registrar_recebimento_troca(
         troca_id=troca.pk,
         amount=amount,
         reason=reason,
-        payments=normalized,
+        payments=[
+            (form, applied, tendered, change)
+            for form, applied, tendered, change, _ in normalized
+        ],
     )
 
     try:
@@ -585,7 +651,7 @@ def registrar_recebimento_troca(
                     valor_entregue=tendered,
                     troco=change,
                 )
-                for form, applied, tendered, change in normalized
+                for form, applied, tendered, change, _snapshot in normalized
             ])
             from financeiro.services import (
                 FinanceOperationError,
@@ -774,13 +840,13 @@ def registrar_restituicao_troca(
             ])
             from financeiro.services import (
                 FinanceOperationError,
-                registrar_estorno_cartao,
                 registrar_estorno_pix_troca,
+                reservar_restituicao_cartao,
             )
 
             try:
                 for payment in refund.pagamentos.select_related('pagamento_original'):
-                    registrar_estorno_cartao(actor=actor, pagamento_restituicao=payment, reason=reason)
+                    reservar_restituicao_cartao(actor, payment, reason)
                     registrar_estorno_pix_troca(actor=actor, pagamento_restituicao=payment)
             except FinanceOperationError as error:
                 raise CaixaOperationError(str(error)) from error
@@ -963,6 +1029,10 @@ def fechar_sessao(
             expected_version = (
                 session.versao if request_version is None else request_version
             )
+            if settings.CONFIRMACAO_TERMINAL:
+                from .models import PedidoTerminal
+                if PedidoTerminal.objects.filter(sessao=session, venda__isnull=True, abandonado=False).exists():
+                    raise CaixaOperationError('Confira as cobranças da maquininha antes de fechar o caixa.')
             preview = previsualizar_fechamento(session.pk)
             if preview.pendencias_pendentes:
                 raise CaixaOperationError(
@@ -1062,11 +1132,6 @@ def _remaining_payment_lines(receipt: RecebimentoVenda, *, for_update: bool = Fa
         row['pagamento_original_id']: row['total'] or Decimal('0.00')
         for row in refunded_rows
     }
-    for row in PagamentoRestituicaoTroca.objects.filter(
-        pagamento_original_id__in=[payment.pk for payment in payments],
-    ).values('pagamento_original_id').annotate(total=Sum('valor')):
-        pk = row['pagamento_original_id']
-        refunded[pk] = refunded.get(pk, Decimal('0.00')) + row['total']
     for row in PagamentoRestituicaoTroca.objects.filter(
         pagamento_original_id__in=[payment.pk for payment in payments],
     ).values('pagamento_original_id').annotate(total=Sum('valor')):
@@ -1383,18 +1448,14 @@ def registrar_restituicao(
             ])
             from financeiro.services import (
                 FinanceOperationError,
-                registrar_estorno_cartao,
+                reservar_restituicao_cartao,
             )
 
             try:
                 for refund_payment in PagamentoRestituicao.objects.filter(
                     restituicao_id=refund.pk,
                 ):
-                    registrar_estorno_cartao(
-                        actor=actor,
-                        pagamento_restituicao=refund_payment,
-                        reason=reason,
-                    )
+                    reservar_restituicao_cartao(actor, refund_payment, reason)
             except FinanceOperationError as error:
                 raise CaixaOperationError(str(error)) from error
     except IntegrityError as error:

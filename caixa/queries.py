@@ -58,6 +58,36 @@ class ExtratoFechamento:
     movimentos: tuple[tuple[str, SangriaCaixa | SuprimentoCaixa], ...]
 
 
+def restituicoes_confirmadas(sessao, fechamento=None):
+    from financeiro.models import ConferenciaRestituicaoCartao
+
+    origens = Q(pagamento_venda__restituicao__sessao=sessao) | Q(pagamento_troca__restituicao__sessao=sessao)
+    operadora = Q(estorno__isnull=False)
+    alternativa = Q(saida_alternativa__isnull=False)
+    if fechamento:
+        operadora &= Q(estorno__criada_em__lte=fechamento.fechada_em)
+        alternativa &= Q(saida_alternativa__criado_em__lte=fechamento.fechada_em)
+    valores = ConferenciaRestituicaoCartao.objects.filter(origens).aggregate(
+        operadora=Sum('estorno__valor', filter=operadora, default=Decimal('0.00')),
+        alternativa=Sum('saida_alternativa__valor', filter=alternativa, default=Decimal('0.00')),
+    )
+    valores['total'] = valores['operadora'] + valores['alternativa']
+    return valores
+
+
+def resumo_cobrancas_cartao(sessao, fechamento=None):
+    pagamentos = PagamentoVenda.objects.filter(recebimento__sessao=sessao, cotacao_cartao__isnull=False)
+    if fechamento:
+        pagamentos = pagamentos.filter(recebimento__criada_em__lte=fechamento.fechada_em)
+    totais = {campo: Decimal('0.00') for campo in ('base', 'acrescimo', 'bruto', 'taxa_estimada', 'liquido_estimado')}
+    quantidade = 0
+    for cotacao in pagamentos.values_list('cotacao_cartao', flat=True):
+        quantidade += 1
+        for campo in totais:
+            totais[campo] += Decimal(cotacao[campo])
+    return dict(quantidade=quantidade, **totais)
+
+
 def extrato_fechamento(
     sessao: SessaoCaixa, fechamento: FechamentoCaixa | None = None,
 ) -> ExtratoFechamento:

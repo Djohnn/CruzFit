@@ -8,11 +8,13 @@
     <link rel="stylesheet" href="{% static 'caixa/css/caixa.css' %}">
     <link rel="stylesheet" href="{% static 'vendas/css/checkout.css' %}?v=desconto-item-compacto">
     <script src="{% static 'vendas/js/busca_produto.js' %}" defer></script>
-    <script src="{% static 'vendas/js/checkout.js' %}?v=desconto-por-item" defer></script>
+    <script src="{% static 'vendas/js/checkout.js' %}?v=registro-cartao-4x" defer></script>
+    {% if simulador_cartao_ton %}<script src="{% static 'vendas/js/simulador_cartao.js' %}" defer></script>{% endif %}
 {% endblock %}
 
 {% block 'body' %}
 <main id="conteudo" tabindex="-1" class="container sale-page cash-page cash-checkout">
+    {% if pedido_terminal %}<p role="status">Há uma venda aguardando conferência. <a class="btn btn-primary" href="{% url 'vendas:terminal' pedido_terminal.pk %}">Recuperar cobrança da maquininha</a></p>{% endif %}
     <header class="page-heading sale-page-heading">
         <div><h1>Nova venda</h1><p>Consumidor final · adicione os produtos e escolha como receber.</p></div>
         <a class="btn btn-outline-light" href="{% url 'caixa:painel' %}">Voltar ao Caixa</a>
@@ -82,6 +84,54 @@
 
         <section class="surface-section cash-payment-section checkout-payment" aria-labelledby="cash-payments-heading">
             <div class="section-heading-row"><div><h2 id="cash-payments-heading">Pagamento</h2><p class="section-help">Escolha como receber. Você pode combinar as formas de pagamento.</p></div><button id="add-payment" class="btn btn-outline-light" type="button">Adicionar forma</button></div>
+            {% if simulador_cartao_ton %}
+            <details class="mb-3" id="simulador-cartao" data-url="{% url 'vendas:simular_cartao' %}">
+                <summary>Simular taxa e parcelas do cartão</summary>
+                <div class="mt-2">
+                    <div class="form-group">
+                        <label for="simulador-valor">Valor da venda pago no cartão (R$)</label>
+                        <input id="simulador-valor" class="form-control" inputmode="decimal" placeholder="3.000,00">
+                    </div>
+                    <div class="form-group">
+                        <label for="simulador-bandeira">Bandeira</label>
+                        <select id="simulador-bandeira" class="form-control">
+                            <option value="">Selecione</option>
+                            <option value="mastercard">Mastercard</option>
+                            <option value="elo">Elo</option>
+                            <option value="amex">Amex</option>
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label for="simulador-modalidade">Modalidade</label>
+                        <select id="simulador-modalidade" class="form-control">
+                            <option value="debito">Débito</option>
+                            <option value="1">Crédito à vista</option>
+                            <option value="2">Crédito 2x</option>
+                            <option value="3">Crédito 3x</option>
+                            <option value="4">Crédito 4x</option>
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label for="simulador-politica">Quem assume a taxa?</label>
+                        <select id="simulador-politica" class="form-control">
+                            <option value="">Selecione</option>
+                            <option value="loja">Loja assume a taxa</option>
+                            <option value="repasse">Cliente paga o acréscimo</option>
+                        </select>
+                    </div>
+                    <button id="simulador-calcular" class="btn btn-outline-light mb-2" type="button">Calcular</button>
+                    <div id="simulador-resultado" aria-live="polite" hidden>
+                        <p>Taxa estimada: <strong data-simular="taxa"></strong></p>
+                        <p>Acréscimo: <strong data-simular="acrescimo"></strong></p>
+                        <p>Total na maquininha: <strong data-simular="bruto"></strong></p>
+                        <p>Parcelas: <strong data-simular="parcelas"></strong></p>
+                        <p>Líquido estimado da loja: <strong data-simular="liquido"></strong></p>
+                    </div>
+                    <p id="simulador-erro" role="status" hidden></p>
+                    <small class="section-help">Simulação. Os valores calculados aqui não são lançados na venda.</small>
+                </div>
+            </details>
+            {% endif %}
             <div class="checkout-methods" role="group" aria-label="Escolher forma de pagamento">
                 {% for value, label in formas_pagamento %}<button type="button" class="btn btn-outline-light" data-payment-method="{{ value }}">{{ label }}</button>{% endfor %}
             </div>
@@ -89,8 +139,33 @@
             {% for pagamento in pagamentos %}
                 <div class="cash-payment-row" data-payment-row>
                     <div class="form-group"><label for="payment-form-{{ forloop.counter }}">Forma de pagamento</label><select id="payment-form-{{ forloop.counter }}" class="form-control" name="forma_parcela"><option value="">Selecione</option>{% for value, label in formas_pagamento %}<option value="{{ value }}" {% if pagamento.forma == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>
-                    <div class="form-group"><label for="payment-applied-{{ forloop.counter }}">Valor a pagar nesta forma (R$)</label><input id="payment-applied-{{ forloop.counter }}" class="form-control" type="number" name="valor_aplicado" min="0.01" step="0.01" inputmode="decimal" value="{{ pagamento.valor_aplicado }}"></div>
+                    <div class="form-group"><label for="payment-applied-{{ forloop.counter }}">Valor a pagar nesta forma (R$)</label><input id="payment-applied-{{ forloop.counter }}" class="form-control" {% if registro_cartao_ton %}type="text"{% else %}type="number" min="0.01" step="0.01"{% endif %} name="valor_aplicado" inputmode="decimal" value="{{ pagamento.valor_aplicado }}"></div>
                     <div class="form-group"><label for="payment-tendered-{{ forloop.counter }}">Valor recebido em dinheiro (R$)</label><input id="payment-tendered-{{ forloop.counter }}" class="form-control" type="number" name="valor_entregue" min="0" step="0.01" inputmode="decimal" value="{{ pagamento.valor_entregue }}" aria-describedby="cash-tender-help-{{ forloop.counter }}"><small id="cash-tender-help-{{ forloop.counter }}" class="section-help">Informe quanto o cliente entregou. O troco é calculado automaticamente.</small></div>
+                    {% if registro_cartao_ton %}
+                    <div class="form-group" data-card-terms>
+                        <label>Bandeira
+                            <select class="form-control" name="bandeira_cartao">
+                                <option value="">Selecione</option>
+                                <option value="mastercard" {% if pagamento.bandeira_cartao == 'mastercard' %}selected{% endif %}>Mastercard</option>
+                                <option value="elo" {% if pagamento.bandeira_cartao == 'elo' %}selected{% endif %}>Elo</option>
+                                <option value="amex" {% if pagamento.bandeira_cartao == 'amex' %}selected{% endif %}>Amex</option>
+                            </select>
+                        </label>
+                        <label>Parcelas
+                            <select class="form-control" name="parcelas_cartao">
+                                <option value="">Selecione</option>
+                                {% for n in '1234' %}<option value="{{ n }}" {% if pagamento.parcelas_cartao == n %}selected{% endif %}>{{ n }}x</option>{% endfor %}
+                            </select>
+                        </label>
+                        <label>Quem assume a taxa?
+                            <select class="form-control" name="politica_cartao">
+                                <option value="">Selecione</option>
+                                <option value="loja" {% if pagamento.politica_cartao == 'loja' %}selected{% endif %}>A loja assume</option>
+                                <option value="repasse" {% if pagamento.politica_cartao == 'repasse' %}selected{% endif %}>Repassar ao cliente</option>
+                            </select>
+                        </label>
+                    </div>
+                    {% endif %}
                     <button type="button" class="btn btn-outline-light payment-remaining-button">Pagar restante</button>
                     <button class="btn btn-outline-danger payment-remove-button" type="button" aria-label="Remover forma de pagamento">Remover</button>
                 </div>
@@ -118,13 +193,13 @@
             <ul class="cash-review-items">{% for line in preview.lines %}<li><span>{{ line.product_name }} · {{ line.quantity }} × R$ {{ line.unit_price|floatformat:2 }}</span><strong>R$ {{ line.net|floatformat:2 }}</strong></li>{% endfor %}</ul>
             <dl class="cash-review-totals"><div><dt>Subtotal</dt><dd>R$ {{ preview.subtotal|floatformat:2 }}</dd></div><div><dt>Desconto</dt><dd>R$ {{ preview.discount|floatformat:2 }}</dd></div><div><dt>Total da venda</dt><dd>R$ {{ preview.total|floatformat:2 }}</dd></div></dl>
             <h3>Formas de pagamento</h3>
-            <ul class="cash-review-items">{% for pagamento in payment_preview.pagamentos %}<li><span>{{ pagamento.forma_label }} · pagamento R$ {{ pagamento.valor_aplicado|floatformat:2 }}{% if pagamento.forma == 'DINHEIRO' %} · recebido R$ {{ pagamento.valor_entregue|floatformat:2 }}{% endif %}</span><strong>{% if pagamento.forma == 'DINHEIRO' %}Troco R$ {{ pagamento.troco|floatformat:2 }}{% else %}Recebido R$ {{ pagamento.valor_aplicado|floatformat:2 }}{% endif %}</strong></li>{% empty %}<li>Sem cobrança para este total.</li>{% endfor %}</ul>
+            <ul class="cash-review-items">{% for pagamento in payment_preview.pagamentos %}<li><span>{{ pagamento.forma_label }} · pagamento R$ {{ pagamento.valor_aplicado|floatformat:2 }}{% if pagamento.forma == 'DINHEIRO' %} · recebido R$ {{ pagamento.valor_entregue|floatformat:2 }}{% endif %}</span><strong>{% if pagamento.forma == 'DINHEIRO' %}Troco R$ {{ pagamento.troco|floatformat:2 }}{% elif pagamento.cotacao_cartao %}{% include 'venda_cotacao_cartao.html' with cartao=pagamento.cotacao_cartao only %}{% else %}Recebido R$ {{ pagamento.valor_aplicado|floatformat:2 }}{% endif %}</strong></li>{% empty %}<li>Sem cobrança para este total.</li>{% endfor %}</ul>
             <p class="checkout-reviewed-change"><strong>Troco</strong> R$ {{ payment_preview.troco|floatformat:2 }}</p>
             <p class="section-help">Confirme para registrar venda, recebimento e baixa de estoque juntos.</p>
         </section>
         <div class="cash-actions checkout-modal-actions">
             <button id="return-to-sale-button" class="btn btn-outline-light" type="button" autofocus>Voltar</button>
-            <button id="confirm-sale-button" class="btn btn-primary" name="acao" value="confirmar" type="submit">Fechar venda</button>
+            <button id="confirm-sale-button" class="btn btn-primary" name="acao" value="confirmar" type="submit">{% if terminal_na_revisao %}Preparar cobranças da maquininha{% else %}Fechar venda{% endif %}</button>
         </div>
         </dialog>
         {% endif %}

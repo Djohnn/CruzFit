@@ -1,0 +1,16 @@
+{% if alertas_deposito %}
+<section class="alert alert-warning" aria-labelledby="titulo-depositos">
+  <h2 id="titulo-depositos">Conferir depósitos de vendas parceladas</h2>
+  <p>Consulte o extrato da Stone. Confirme o depósito no Financeiro somente se o crédito já apareceu na conta.</p>
+  <ul>
+    {% for item in alertas_deposito %}
+    <li>
+      <a class="alert-link" href="{% url 'vendas:venda_detalhe' item.pagamento_origem.recebimento.venda_id %}">Ver venda #{{ item.pagamento_origem.recebimento.venda_id }}</a>
+      · Cobrança #{{ item.pk }} · {{ item.pagamento_origem.cotacao_cartao.quantidade }}x
+      · Previsão original de R$ {{ item.pagamento_origem.cotacao_cartao.liquido_estimado|floatformat:"2g" }} em {{ item.data_prevista_deposito|date:"d/m/Y" }}
+      · <a class="alert-link" href="{% url 'financeiro:cartao_liquidacao' %}#cobranca-{{ item.pk }}">Conferir esta cobrança</a>
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}

@@ -8,6 +8,7 @@ from django.urls import reverse
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
 from financeiro.fechamento import aviso_fechamento
+from financeiro.queries import cobrancas_parceladas_a_conferir
 
 from .dashboard import painel_do_dia
 from .models import Users
@@ -121,9 +122,11 @@ def home(request):
     painel = painel_do_dia()
     user = request.user
     aviso = None
+    alertas = []
     if user.is_active and (user.is_superuser or user.cargo == 'G'):
         aviso = aviso_fechamento(painel['hoje'])
-    return render(request, 'home.html', {'painel': painel, 'aviso_mensal': aviso})
+        alertas = cobrancas_parceladas_a_conferir(painel['hoje'])
+    return render(request, 'home.html', {'painel': painel, 'aviso_mensal': aviso, 'alertas_deposito': alertas})
 
 
 @require_POST

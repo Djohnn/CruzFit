@@ -116,7 +116,7 @@
                 {% endfor %}
             </div>
             <button class="btn btn-outline-light" id="exchange-add-payment" type="button">Adicionar forma</button>
-            <label class="exchange-confirmation-check"><input type="checkbox" name="confirmacao_manual" {% if confirmacao_manual %}checked{% endif %}> Confirmo manualmente restituições por Pix ou cartão.</label>
+            <label class="exchange-confirmation-check"><input type="checkbox" name="confirmacao_manual" {% if confirmacao_manual %}checked{% endif %}> {% if cartao_cotado %}Confirmo os valores comerciais da troca. A restituição do cartão será conferida no Financeiro com o acréscimo proporcional.{% else %}Confirmo manualmente restituições por Pix ou cartão.{% endif %}</label>
         </section>
 
         <section class="surface-section" aria-labelledby="exchange-reason-heading">

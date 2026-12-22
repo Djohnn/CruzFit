@@ -20,7 +20,13 @@ from .models import (
     SessaoCaixa,
     SuprimentoCaixa,
 )
-from .queries import CaixaQueryError, extrato_fechamento, historico_sessao
+from .queries import (
+    CaixaQueryError,
+    extrato_fechamento,
+    historico_sessao,
+    restituicoes_confirmadas,
+    resumo_cobrancas_cartao,
+)
 from .services import (
     CaixaOperationError,
     abrir_sessao,
@@ -210,6 +216,8 @@ def fechar(request):
         'sessao_versao': session.versao if session else '',
         'resumo': previsualizar_fechamento(session) if session else None,
         'extrato': extrato_fechamento(session) if session else None,
+        'cartoes_cotados': resumo_cobrancas_cartao(session) if session else None,
+        'devolvido_cartao': restituicoes_confirmadas(session) if session else None,
     }
     if request.method == 'POST':
         context.update({
@@ -259,6 +267,8 @@ def fechamento_detalhe(request, pk):
     return render(request, 'caixa/fechamento_detalhe.html', {
         'fechamento': fechamento,
         'extrato': extrato_fechamento(fechamento.sessao, fechamento),
+        'cartoes_cotados': resumo_cobrancas_cartao(fechamento.sessao, fechamento),
+        'devolvido_cartao': restituicoes_confirmadas(fechamento.sessao, fechamento),
         'diferenca_absoluta': abs(fechamento.diferenca),
     })
 
@@ -299,6 +309,7 @@ def _restituicao_form(
         'sessao': session,
         'saldo_dinheiro': calcular_saldo_dinheiro(session) if session else None,
         'pagamentos': payments,
+        'cartao_cotado': pending.recebimento.pagamentos.filter(cotacao_cartao__isnull=False).exists(),
         'ja_restituida': refund,
         'preview_error': preview_error,
         'motivo': request.POST.get('motivo', '') if request.method == 'POST' else '',

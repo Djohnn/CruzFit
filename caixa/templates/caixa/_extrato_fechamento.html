@@ -35,6 +35,30 @@
         <p class="section-help closing-card-note">Crédito e débito já estão incluídos no total de cartão. Os valores são anteriores às taxas da maquininha.</p>
     </section>
 
+    {% if cartoes_cotados.quantidade %}
+    <section aria-labelledby="closing-terminal-heading">
+        <h2 id="closing-terminal-heading">Vendas de cartão com taxa registrada</h2>
+        <p>Valores originais de {{ cartoes_cotados.quantidade }} cobrança(s), antes de estornos. Consulte os depósitos confirmados no Financeiro.</p>
+        <dl class="closing-cash-lines">
+            <div><dt>Valor comercial</dt><dd>R$ {{ cartoes_cotados.base|floatformat:"2g" }}</dd></div>
+            <div><dt>Acréscimo cobrado do cliente</dt><dd>R$ {{ cartoes_cotados.acrescimo|floatformat:"2g" }}</dd></div>
+            <div><dt>Bruto autorizado na maquininha</dt><dd>R$ {{ cartoes_cotados.bruto|floatformat:"2g" }}</dd></div>
+            <div><dt>Taxa prevista</dt><dd>R$ {{ cartoes_cotados.taxa_estimada|floatformat:"2g" }}</dd></div>
+            <div><dt>Líquido previsto</dt><dd>R$ {{ cartoes_cotados.liquido_estimado|floatformat:"2g" }}</dd></div>
+        </dl>
+    </section>
+    {% endif %}
+
+    {% if devolvido_cartao.total or cartoes_cotados.quantidade %}
+    <section aria-labelledby="closing-refunds-heading">
+        <h2 id="closing-refunds-heading">Restituições confirmadas de cartão</h2>
+        <dl class="closing-cash-lines">
+            <div><dt>Devolvido pela operadora</dt><dd>R$ {{ devolvido_cartao.operadora|floatformat:"2g" }}</dd></div>
+            <div><dt>Devolvido por outra via</dt><dd>R$ {{ devolvido_cartao.alternativa|floatformat:"2g" }}</dd></div>
+            <div><dt>Total efetivamente devolvido</dt><dd>R$ {{ devolvido_cartao.total|floatformat:"2g" }}</dd></div>
+        </dl>
+    </section>
+    {% endif %}
     <section aria-labelledby="closing-cash-heading">
         <h2 id="closing-cash-heading">Como o sistema calculou o dinheiro da gaveta</h2>
         <dl class="closing-cash-lines">

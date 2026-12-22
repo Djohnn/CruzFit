@@ -1,0 +1,6 @@
+{% if c %}
+<small>{{ c.bandeira|upper }} · {{ c.quantidade }}x · Bruto original R$ {{ c.bruto|floatformat:"2g" }}</small>
+<small>Taxa prevista {{ c.taxa_percentual }}% · R$ {{ c.taxa_estimada|floatformat:"2g" }}</small>
+<small>Líquido previsto na venda R$ {{ c.liquido_estimado|floatformat:"2g" }}</small>
+{% if previsao %}<small>Depósito único previsto para {{ previsao|date:"d/m/Y" }} · 30 dias após a aprovação. Aguardando confirmação no extrato.</small>{% endif %}
+{% else %}<small>Previsão de taxa e líquido indisponível nesta cobrança.</small>{% endif %}

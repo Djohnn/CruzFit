@@ -8,10 +8,11 @@ from calendar import monthrange
 from collections.abc import Iterable, Mapping
 from dataclasses import astuple, dataclass
 from datetime import date
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from time import sleep
 from typing import Any
 
+from django.conf import settings
 from django.db import IntegrityError, OperationalError, connections, transaction
 from django.db.models import Sum
 from django.utils import timezone
@@ -28,6 +29,7 @@ from compras.services import PurchaseOperationError, resumo_pedido_para_financei
 from .models import (
     AporteFinanceiro,
     CancelamentoContaPagar,
+    ConferenciaRestituicaoCartao,
     ContaFinanceira,
     ContaPagar,
     ContaPagarRecorrente,
@@ -450,7 +452,9 @@ def registrar_recebiveis_cartao(
             locked = _locked_payment(payment)
             if locked.forma != 'CARTAO':
                 continue
-            value = _money(locked.valor_aplicado, 'o valor bruto do cartão', positive=True)
+            snapshot = locked.cotacao_cartao if isinstance(locked, PagamentoVenda) else None
+            gross = snapshot['bruto'] if snapshot else locked.valor_aplicado
+            value = _money(gross, 'o valor bruto do cartão', positive=True)
             approval_date = _approval_date(locked)
             key = f'cartao-aprovado-{"troca-" if isinstance(locked, PagamentoTroca) else ""}{locked.pk}'
             signature = _signature([
@@ -647,6 +651,7 @@ def liquidar_cartao(
     installments: Iterable[Mapping[str, object] | int],
     reason: object,
     idempotency_key: object,
+    valor_no_extrato: object = None,
 ) -> LiquidacaoCartaoResult:
     """Liquidar em lote parcelas de cartão e creditar somente o líquido."""
     _require_manager(actor)
@@ -656,6 +661,11 @@ def liquidar_cartao(
     normalized_reason = _required_text(reason, 'um motivo', 500)
     key = _key(idempotency_key)
     normalized = _normalize_card_installments(installments)
+    conferido = None
+    if settings.REGISTRO_CARTAO_TON:
+        conferido = _money(valor_no_extrato, 'o valor creditado no extrato', positive=True)
+        if movement > timezone.localdate():
+            raise FinanceOperationError('Informe a data em que o depósito já caiu na conta.')
     signature = _signature([
         'LIQUIDAR_CARTAO', actor.pk, resolved.pk, movement.isoformat(),
         reference, normalized_reason, [(pk, str(fee)) for pk, fee in normalized],
@@ -669,6 +679,8 @@ def liquidar_cartao(
                 ).first()
                 if existing:
                     if existing.assinatura != signature:
+                        raise _conflicting_key()
+                    if conferido is not None and conferido != existing.valor_liquido:
                         raise _conflicting_key()
                     return LiquidacaoCartaoResult(existing, created=False)
                 _assert_key_available(key, DepositoCartao)
@@ -687,6 +699,8 @@ def liquidar_cartao(
                 )
                 if len(locked_receivables) != len(ids):
                     raise FinanceOperationError('Uma parcela de cartão não foi encontrada.')
+                if conferido is not None and any(movement < item.data_aprovacao for item in locked_receivables):
+                    raise FinanceOperationError('O depósito antecede a aprovação de uma cobrança selecionada.')
                 by_id = {item.pk: item for item in locked_receivables}
                 if LiquidacaoCartao.objects.filter(recebivel_id__in=ids).exists():
                     raise FinanceOperationError('Essa parcela de cartão já foi liquidada.')
@@ -703,6 +717,8 @@ def liquidar_cartao(
                 if fees > gross:
                     raise FinanceOperationError('As taxas não podem superar o valor bruto.')
                 net = (gross - fees).quantize(Decimal('0.01'))
+                if conferido is not None and net != conferido:
+                    raise FinanceOperationError('O líquido das cobranças precisa coincidir com o valor creditado no extrato.')
                 if net <= 0:
                     raise FinanceOperationError('A liquidação precisa gerar valor líquido positivo.')
                 ledger = LancamentoFinanceiro.objects.create(
@@ -755,7 +771,7 @@ def liquidar_cartao(
         except IntegrityError as error:
             existing = DepositoCartao.objects.filter(chave_idempotencia=key).first()
             if existing:
-                if existing.assinatura != signature:
+                if existing.assinatura != signature or (conferido is not None and conferido != existing.valor_liquido):
                     raise _conflicting_key() from error
                 return LiquidacaoCartaoResult(existing, created=False)
             if LiquidacaoCartao.objects.filter(
@@ -791,6 +807,8 @@ def cancelar_recebiveis_cartao_por_reversao(
             pagamento_origem__forma='CARTAO',
         )
         for receivable in receivables:
+            if getattr(receivable.pagamento_efetivo, 'cotacao_cartao', None):
+                continue
             if receivable.cancelado or LiquidacaoCartao.objects.filter(
                 recebivel_id=receivable.pk,
             ).exists():
@@ -821,9 +839,74 @@ def cancelar_recebiveis_cartao_por_reversao(
     return cancelled
 
 
+@transaction.atomic
+def reservar_restituicao_cartao(actor, refund, reason):
+    _require_manager(actor)
+    quote = refund.pagamento_original.cotacao_cartao
+    if not quote:
+        return registrar_estorno_cartao(actor=actor, pagamento_restituicao=refund, reason=reason)
+    receivable = RecebivelCartao.objects.select_for_update().get(pagamento_origem=refund.pagamento_original)
+    origin = {'pagamento_troca' if isinstance(refund, PagamentoRestituicaoTroca) else 'pagamento_venda': refund}
+    existing = ConferenciaRestituicaoCartao.objects.filter(**origin).first()
+    if existing:
+        return existing
+    prior = ConferenciaRestituicaoCartao.objects.filter(recebivel=receivable).aggregate(
+        base=Sum('base'), total=Sum('total'),
+    )
+    base = (prior['base'] or Decimal('0')) + refund.valor
+    if base > Decimal(quote['base']):
+        raise FinanceOperationError('Restituição acima do saldo comercial da cobrança.')
+    accumulated = (base * Decimal(quote['bruto']) / Decimal(quote['base'])).quantize(
+        Decimal('0.01'), rounding=ROUND_HALF_UP,
+    )
+    return ConferenciaRestituicaoCartao.objects.create(
+        **origin, recebivel=receivable, base=refund.valor,
+        total=accumulated - (prior['total'] or Decimal('0')),
+    )
+
+
+@transaction.atomic
+def confirmar_restituicao_cartao(actor, pk, referencia, valor, *, conta_saida=None):
+    _require_manager(actor)
+    reference = _required_text(referencia, 'a referência do estorno confirmado pela operadora', 120)
+    pending = ConferenciaRestituicaoCartao.objects.select_for_update().get(pk=pk)
+    if _money(valor, 'o valor estornado pela operadora', positive=True) != pending.total:
+        raise FinanceOperationError('Confira o valor efetivamente estornado.')
+    if pending.estorno_id or pending.saida_alternativa_id:
+        previous_account = pending.saida_alternativa.conta_id if pending.saida_alternativa_id else None
+        if pending.referencia != reference or str(previous_account or '') != str(conta_saida or ''):
+            raise _conflicting_key()
+        return
+    if conta_saida:
+        account = _account(conta_saida)
+        day = timezone.localdate()
+        _assert_month_open_for_correction(day)
+        _validate_movement_date(account, day)
+        if not account.ativo:
+            raise FinanceOperationError('A conta de saída está inativa.')
+        pending.saida_alternativa = LancamentoFinanceiro.objects.create(
+            conta=account, direcao=LancamentoFinanceiro.Direcao.DEBITO, valor=pending.total,
+            data_movimento=day, descricao='Restituição paga por outra via', motivo=reference, responsavel=actor,
+        )
+        pending.referencia = reference
+        pending.save(update_fields=['saida_alternativa', 'referencia'])
+        _audit(action='RESTITUICAO_CARTAO_OUTRA_VIA', actor=actor, reason=reference,
+               key=f'restituicao-outra-via-{pk}', signature=_signature([pk, account.pk, reference]),
+               data={'conferencia': pk, 'lancamento': pending.saida_alternativa.pk})
+        return
+    refund = pending.pagamento_venda or pending.pagamento_troca
+    result = registrar_estorno_cartao(actor=actor, pagamento_restituicao=refund,
+                                     movement_date=timezone.localdate(), reason=reference,
+                                     conferencia=pending)
+    pending.estorno = result.estorno
+    pending.referencia = reference
+    pending.save(update_fields=['estorno', 'referencia'])
+
+
 def registrar_estorno_cartao(
     *, actor: Any, pagamento_restituicao: PagamentoRestituicao | PagamentoRestituicaoTroca | int,
     movement_date: object | None = None, reason: object | None = None,
+    conferencia: ConferenciaRestituicaoCartao | None = None,
 ) -> EstornoRecebimentoCartaoResult | None:
     """Vincular uma restituição de cartão ao cancelamento ou débito financeiro."""
     _require_manager(actor)
@@ -851,10 +934,13 @@ def registrar_estorno_cartao(
         reason if reason is not None else refund.restituicao.motivo,
         'um motivo', 500,
     )
+    if refund.pagamento_original.cotacao_cartao and conferencia is None:
+        raise FinanceOperationError('Confira o estorno na operadora antes de registrá-lo.')
+    valor_estorno = conferencia.total if conferencia else refund.valor
     key = f'estorno-cartao-{"troca-" if isinstance(refund, PagamentoRestituicaoTroca) else ""}{refund.pk}'
     signature = _signature([
         'ESTORNAR_RECEBIMENTO_CARTAO', actor.pk, refund.pk, receivable.pk,
-        str(refund.valor), movement.isoformat(), normalized_reason,
+        str(valor_estorno), movement.isoformat(), normalized_reason,
     ])
     try:
         with transaction.atomic():
@@ -875,7 +961,7 @@ def registrar_estorno_cartao(
             ).filter(recebivel_id=locked_receivable.pk).first()
             ledger = None
             if liquidation is None:
-                if refund.valor >= locked_receivable.valor_pendente and not locked_receivable.cancelado:
+                if valor_estorno >= locked_receivable.valor_pendente and not locked_receivable.cancelado:
                     locked_receivable.cancelado = True
                     locked_receivable.cancelado_em = movement
                     locked_receivable.save(update_fields=('cancelado', 'cancelado_em'))
@@ -885,7 +971,7 @@ def registrar_estorno_cartao(
                 ledger = LancamentoFinanceiro.objects.create(
                     conta=account,
                     direcao=LancamentoFinanceiro.Direcao.DEBITO,
-                    valor=_money(refund.valor, 'o valor da restituição', positive=True),
+                    valor=_money(valor_estorno, 'o valor da restituição', positive=True),
                     data_movimento=movement,
                     descricao='Estorno de recebimento cartão',
                     motivo=normalized_reason,
@@ -895,7 +981,7 @@ def registrar_estorno_cartao(
                 **({'pagamento_restituicao_troca': refund} if isinstance(refund, PagamentoRestituicaoTroca) else {'pagamento_restituicao': refund}),
                 recebivel=locked_receivable,
                 lancamento=ledger,
-                valor=_money(refund.valor, 'o valor da restituição', positive=True),
+                valor=_money(valor_estorno, 'o valor da restituição', positive=True),
                 data_movimento=movement,
                 responsavel=actor,
                 motivo=normalized_reason,

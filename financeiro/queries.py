@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+from datetime import timedelta
 from decimal import Decimal
 
+from django.conf import settings
 from django.db.models import Sum
+from django.utils import timezone
 
 from caixa.models import PagamentoTroca, PagamentoVenda
 
@@ -42,6 +45,16 @@ def recebiveis_cartao_pendentes():
         'pagamento_origem__recebimento__venda',
         'pagamento_troca__recebimento__troca__venda',
     ).order_by('data_aprovacao', 'pk')
+
+
+def cobrancas_parceladas_a_conferir(hoje=None):
+    if not settings.REGISTRO_CARTAO_TON:
+        return []
+    hoje = hoje or timezone.localdate()
+    return recebiveis_cartao_pendentes().filter(
+        data_aprovacao__lte=hoje - timedelta(days=30),
+        pagamento_origem__cotacao_cartao__quantidade__in=(2, 3, 4),
+    )
 
 
 def receita_operacional_consolidada() -> Decimal:

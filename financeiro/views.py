@@ -5,9 +5,11 @@ from datetime import date
 from decimal import Decimal
 from functools import wraps
 
+from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core import signing
+from django.db import OperationalError
 from django.http import Http404, HttpRequest, HttpResponse, HttpResponseForbidden
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -18,6 +20,7 @@ from django.views.decorators.http import require_http_methods
 from .categoria_models import CategoriaContaPagar
 from .fechamento import AvisoFechamento, aviso_fechamento, mes_pendente
 from .models import (
+    ConferenciaRestituicaoCartao,
     ContaFinanceira,
     ContaPagar,
     FechamentoMensal,
@@ -25,6 +28,7 @@ from .models import (
     PagamentoContaPagar,
 )
 from .queries import (
+    cobrancas_parceladas_a_conferir,
     historico_conta,
     listar_contas,
     pix_pendentes,
@@ -39,6 +43,7 @@ from .services import (
     cancelar_conta_pagar,
     confirmar_fechamento_mensal,
     confirmar_pix,
+    confirmar_restituicao_cartao,
     criar_conta_financeira,
     criar_conta_pagar,
     criar_conta_pagar_de_compra,
@@ -135,8 +140,12 @@ def _base_context(request: HttpRequest) -> dict[str, object]:
 def painel(request: HttpRequest) -> HttpResponse:
     payables = listar_contas_pagar(as_of=date.today())
     return render(request, 'financeiro/painel.html', {
+        'conferir_cartao': settings.REGISTRO_CARTAO_TON,
+        'restituicoes_cartao': ConferenciaRestituicaoCartao.objects.filter(estorno__isnull=True, saida_alternativa__isnull=True).select_related('recebivel__pagamento_origem__recebimento') if settings.REGISTRO_CARTAO_TON else [],
+        'contas_saida': ContaFinanceira.objects.filter(ativo=True) if settings.REGISTRO_CARTAO_TON else [],
         'contas_resumo': listar_contas(),
         'aviso_mensal': aviso_fechamento(),
+        'alertas_deposito': cobrancas_parceladas_a_conferir(),
         'saldo_consolidado': saldo_consolidado(),
         'receita_operacional': receita_operacional_consolidada(),
         'pix_pendentes': pix_pendentes(),
@@ -444,6 +453,31 @@ def pix_confirmacao(request: HttpRequest) -> HttpResponse:
 
 
 @gerente_required
+@require_http_methods(['POST'])
+@requer_fechamento_em_dia
+def restituicao_cartao(request, pk):
+    if not settings.REGISTRO_CARTAO_TON:
+        raise Http404
+    get_object_or_404(ConferenciaRestituicaoCartao, pk=pk)
+    try:
+        via = request.POST.get('via')
+        if via not in {'operadora', 'conta'} or (via == 'conta' and not request.POST.get('conta_id')):
+            raise FinanceOperationError('Selecione como o cliente recebeu a restituição.')
+        confirmar_restituicao_cartao(request.user, pk, request.POST.get('referencia'), request.POST.get('valor'),
+                                    conta_saida=request.POST.get('conta_id') if via == 'conta' else None)
+    except FinanceOperationError as error:
+        messages.error(request, str(error))
+    except OperationalError as error:
+        from .services import _is_recoverable_sqlite_lock
+        if not _is_recoverable_sqlite_lock(error):
+            raise
+        messages.error(request, 'A conferência está ocupada. Atualize antes de reenviar.')
+    else:
+        messages.success(request, 'Restituição confirmada.')
+    return redirect('financeiro:painel')
+
+
+@gerente_required
 @require_http_methods(['GET', 'POST'])
 @requer_fechamento_em_dia
 def cartao_liquidacao(request: HttpRequest) -> HttpResponse:
@@ -451,8 +485,10 @@ def cartao_liquidacao(request: HttpRequest) -> HttpResponse:
     context = {
         **_base_context(request),
         'titulo': 'Liquidar cartão',
+        'conferir_cartao': settings.REGISTRO_CARTAO_TON,
+        'valor_no_extrato': request.POST.get('valor_no_extrato', ''),
         'conta_id': request.POST.get('conta_id', request.GET.get('conta_id', '')),
-        'data_deposito': request.POST.get('data_deposito', date.today().isoformat()),
+        'data_deposito': request.POST.get('data_deposito', timezone.localdate().isoformat()),
         'referencia_operadora': request.POST.get('referencia_operadora', ''),
         'motivo': request.POST.get('motivo', ''),
     }
@@ -462,6 +498,7 @@ def cartao_liquidacao(request: HttpRequest) -> HttpResponse:
                 actor=request.user,
                 account=context['conta_id'],
                 deposit_date=context['data_deposito'],
+                valor_no_extrato=context['valor_no_extrato'],
                 operator_reference=context['referencia_operadora'],
                 installments=[
                     {'recebivel_id': pk, 'taxas': request.POST.get(f'taxa_{pk}', '')}
@@ -493,7 +530,9 @@ def cartao_liquidacao(request: HttpRequest) -> HttpResponse:
             'modalidade': item.pagamento_efetivo.get_modalidade_cartao_display(),
             'data': item.data_aprovacao,
             'bruto': item.valor_pendente,
-            'taxa': request.POST.get(f'taxa_{item.pk}', '0,00'),
+            'previsao': item.data_prevista_deposito,
+            'cotacao': getattr(item.pagamento_efetivo, 'cotacao_cartao', None),
+            'taxa': request.POST.get(f'taxa_{item.pk}', '' if settings.REGISTRO_CARTAO_TON else '0,00'),
             'selecionada': str(item.pk) in selected,
         }
         for item in recebiveis_cartao_pendentes()

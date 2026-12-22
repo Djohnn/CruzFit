@@ -1,26 +1,33 @@
 import json
 import uuid
+from dataclasses import asdict
+from decimal import Decimal
 from itertools import zip_longest
 
+from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core import signing
 from django.http import (
     HttpResponseNotFound,
+    JsonResponse,
+    QueryDict,
 )
 from django.shortcuts import redirect, render
 from django.utils import timezone
 from django.views.decorators.http import require_GET, require_http_methods
 
+from caixa.cotacao_cartao import CotacaoCartaoInvalida, cotar_cartao
 from caixa.models import (
     PagamentoVenda,
+    PedidoTerminal,
     PendenciaCancelamentoVenda,
     PendenciaDevolucaoVenda,
     RecebimentoVenda,
     RestituicaoVenda,
     SessaoCaixa,
 )
-from caixa.services import CaixaOperationError, previsualizar_recebimento
+from caixa.services import CARD_FIELDS, CaixaOperationError, previsualizar_recebimento
 from caixa.services import finalizar_venda as finalizar_venda_service
 from estoque.models import (
     Produto,
@@ -35,6 +42,31 @@ from .models import Venda, VendaTroca
 from .services import SaleOperationError, previsualizar_venda
 from .services import cancelar_venda as cancelar_venda_service
 from .services import devolver_venda as devolver_venda_service
+
+
+@login_required(login_url='login')
+@require_http_methods(['POST'])
+def simular_cartao(request):
+    if not settings.SIMULADOR_CARTAO_TON:
+        return HttpResponseNotFound()
+    if not (
+        request.user.is_active
+        and (request.user.is_superuser or getattr(request.user, 'cargo', '') in {'G', 'V', 'C'})
+    ):
+        return JsonResponse({'erro': 'Usuário sem acesso ao Caixa.'}, status=403)
+    try:
+        cotacao = cotar_cartao(
+            valor=request.POST.get('valor'),
+            bandeira=request.POST.get('bandeira', ''),
+            modalidade=request.POST.get('modalidade', ''),
+            parcelas=int(request.POST.get('parcelas', '')),
+            politica=request.POST.get('politica', ''),
+        )
+    except CotacaoCartaoInvalida as error:
+        return JsonResponse({'erro': str(error)}, status=400)
+    except ValueError:
+        return JsonResponse({'erro': 'Informe uma quantidade de parcelas válida.'}, status=400)
+    return JsonResponse(asdict(cotacao))
 
 
 @login_required(login_url='login')
@@ -65,29 +97,14 @@ def registrar_venda(request):
                 if not isinstance(payments, list):
                     raise CaixaOperationError('Informe as parcelas de pagamento da venda.')
             else:
-                forms = request.POST.getlist('forma_parcela')
-                applied_values = request.POST.getlist('valor_aplicado')
-                tendered_values = request.POST.getlist('valor_entregue')
-                if forms or applied_values or tendered_values:
-                    payments = [
-                        {
-                            'forma': form,
-                            'valor_aplicado': applied,
-                            'valor_entregue': tendered,
-                        }
-                        for form, applied, tendered in zip_longest(
-                            forms, applied_values, tendered_values, fillvalue='',
-                        )
-                        if any((form.strip(), applied.strip(), tendered.strip()))
-                    ]
-                else:
-                    payments = None
+                payments = _posted_payment_lines(request.POST) or None
             if payments is not None:
                 payments = [
                     {
                         'forma': str(line.get('forma', '')),
                         'valor_aplicado': str(line.get('valor_aplicado', '')),
                         'valor_entregue': str(line.get('valor_entregue', '')),
+                        **{field: str(line.get(field) or '') for field in CARD_FIELDS},
                     }
                     for line in payments
                     if isinstance(line, dict) and any(
@@ -103,7 +120,27 @@ def registrar_venda(request):
                 )
             ):
                 raise CaixaOperationError('Selecione cartão de crédito ou débito.')
-            if action in {'revisar', 'confirmar'}:
+            key = request.POST.get('chave_idempotencia')
+            completed = (
+                RecebimentoVenda.objects.select_related('sessao').filter(
+                    chave_idempotencia=key, responsavel=request.user,
+                ).first() if action == 'confirmar' and key else None
+            )
+            if completed:
+                try:
+                    reviewed = signing.loads(request.POST.get('assinatura_revisao', ''), salt='caixa.checkout-review')
+                except signing.BadSignature as error:
+                    raise CaixaOperationError('A revisão não é válida.') from error
+                if (
+                    request.POST.get('revisao_confirmada') != '1'
+                    or reviewed.get('key') != key
+                    or reviewed.get('actor') != request.user.pk
+                    or reviewed.get('session') != completed.sessao_id
+                    or request.POST.get('total_confirmado', '').replace(',', '.') != str(completed.valor_total)
+                ):
+                    raise CaixaOperationError('Os dados da venda mudaram após a revisão.')
+                session = completed.sessao
+            elif action in {'revisar', 'confirmar'}:
                 if not session:
                     raise CaixaOperationError('Abra uma sessão de caixa antes de registrar a venda.')
                 preview = previsualizar_venda(
@@ -119,6 +156,7 @@ def registrar_venda(request):
                 )
                 previewed = True
                 review_payload = {
+                    'key': key,
                     'actor': request.user.pk,
                     'session': session.pk,
                     'session_version': session.versao,
@@ -132,6 +170,7 @@ def registrar_venda(request):
                         [
                             line['forma'], str(line['valor_aplicado']),
                             str(line['valor_entregue']), str(line['troco']),
+                            line['cotacao_cartao'],
                         ]
                         for line in payment_preview.pagamentos
                     ],
@@ -170,6 +209,8 @@ def registrar_venda(request):
                 raise CaixaOperationError('Atualize a sessão de caixa antes de confirmar.') from error
 
             if action not in {'revisar', 'confirmar'}:
+                if any(line.get(field) for line in payments or [] for field in CARD_FIELDS):
+                    raise CaixaOperationError('Revise a condição de cartão antes de confirmar a venda.')
                 if not request.POST.get('forma_pagamento'):
                     raise CaixaOperationError(
                         'Revise a venda e o recebimento antes de confirmar.',
@@ -188,6 +229,19 @@ def registrar_venda(request):
                     idempotency_key=request.POST.get('chave_idempotencia'),
                 )
             elif action == 'confirmar':
+                if settings.CONFIRMACAO_TERMINAL and not completed and any(
+                    line['forma'] in PagamentoVenda.OPCOES_CARTAO for line in payments or []
+                ):
+                    from caixa.terminal import preparar_terminal
+                    dados = {
+                        'product_ids': request.POST.getlist('produto'),
+                        'quantities': request.POST.getlist('quantidade'),
+                        'discount': request.POST.get('desconto') or '0',
+                        'item_discounts': {k: list(v) for k, v in item_discounts.items()},
+                        'pagamentos': payments,
+                    }
+                    pedido = preparar_terminal(request.user, session, key, dados, review_payload)
+                    return redirect('vendas:terminal', pk=pedido.pk)
                 result = finalizar_venda_service(
                     actor=request.user,
                     product_ids=request.POST.getlist('produto'),
@@ -243,23 +297,12 @@ def registrar_venda(request):
         for produto in produtos
     ]
     if request.method == 'POST':
-        forms = request.POST.getlist('forma_parcela')
-        applied_values = request.POST.getlist('valor_aplicado')
-        tendered_values = request.POST.getlist('valor_entregue')
-        if not forms and request.POST.get('pagamentos_json'):
+        payments = _posted_payment_lines(request.POST)
+        if not payments and request.POST.get('pagamentos_json'):
             try:
                 payments = json.loads(request.POST['pagamentos_json'])
             except (json.JSONDecodeError, TypeError):
                 payments = []
-        elif forms:
-            payments = [
-                {'forma': form, 'valor_aplicado': applied, 'valor_entregue': tendered}
-                for form, applied, tendered in zip_longest(
-                    forms, applied_values, tendered_values, fillvalue='',
-                )
-            ]
-        else:
-            payments = []
     else:
         payments = [{'forma': '', 'valor_aplicado': '', 'valor_entregue': ''}]
 
@@ -273,6 +316,14 @@ def registrar_venda(request):
             'desconto': posted.get('desconto', '0'),
             'forma_pagamento': posted.get('forma_pagamento', ''),
             'formas_pagamento': PagamentoVenda.FORMAS_CHECKOUT,
+            'pedido_terminal': PedidoTerminal.objects.filter(
+                operador=request.user, venda__isnull=True, abandonado=False,
+            ).first() if settings.CONFIRMACAO_TERMINAL else None,
+            'terminal_na_revisao': settings.CONFIRMACAO_TERMINAL and payment_preview and any(
+                linha.get('cotacao_cartao') for linha in payment_preview.pagamentos
+            ),
+            'registro_cartao_ton': settings.REGISTRO_CARTAO_TON,
+            'simulador_cartao_ton': settings.SIMULADOR_CARTAO_TON,
             'chave_idempotencia': posted.get('chave_idempotencia') or uuid.uuid4().hex,
             'sessao_caixa': session,
             'preview': preview,
@@ -282,6 +333,16 @@ def registrar_venda(request):
             'assinatura_revisao': review_signature,
         },
     )
+
+
+def _posted_payment_lines(post: QueryDict) -> list[dict[str, str]]:
+    names = ('forma_parcela', 'valor_aplicado', 'valor_entregue', *CARD_FIELDS)
+    fields = ('forma', *names[1:])
+    return [
+        dict(zip(fields, values, strict=True))
+        for values in zip_longest(*(post.getlist(name) for name in names), fillvalue='')
+        if any(value.strip() for value in values)
+    ]
 
 
 @login_required(login_url='login')
@@ -302,6 +363,43 @@ def vendas(request):
     return render(request, 'vendas.html', {
         'vendas': vendas_qs, 'historico': historico, 'hoje': hoje,
     })
+
+
+def _resumo_reversoes(venda, recebimento):
+    if not recebimento or not any(p.cotacao_cartao for p in recebimento.pagamentos.all()):
+        return None
+    rows = []
+
+    def adicionar(origem, base, restituicao):
+        devido = Decimal('0')
+        pago = Decimal('0')
+        estados = []
+        if restituicao:
+            for linha in restituicao.pagamentos.select_related('conferenciarestituicaocartao'):
+                conferencia = getattr(linha, 'conferenciarestituicaocartao', None)
+                if conferencia is None:
+                    devido += linha.valor
+                    pago += linha.valor
+                    continue
+                devido += conferencia.total
+                if conferencia.estorno_id or conferencia.saida_alternativa_id:
+                    pago += conferencia.total
+                    estado = 'Estorno confirmado pela operadora' if conferencia.estorno_id else 'Pago por outra via'
+                else:
+                    estado = 'Aguardando confirmação no Financeiro'
+                estados.append(f'Cobrança #{conferencia.recebivel_id} · {estado}')
+        rows.append({'origem': origem, 'base': base, 'apurado': bool(restituicao),
+                     'devido': devido, 'pago': pago, 'pendente': devido - pago, 'estados': estados})
+
+    for troca in VendaTroca.objects.filter(venda=venda, diferenca__lt=0).select_related('restituicao_troca'):
+        adicionar(f'Troca #{troca.pk}', abs(troca.diferenca), getattr(troca, 'restituicao_troca', None))
+    for modelo, campo, nome in (
+        (PendenciaCancelamentoVenda, 'cancelamento_id', 'Cancelamento'),
+        (PendenciaDevolucaoVenda, 'devolucao_id', 'Devolução'),
+    ):
+        for pendencia in modelo.objects.filter(recebimento=recebimento).select_related('restituicao'):
+            adicionar(f'{nome} #{getattr(pendencia, campo)}', pendencia.valor_total, getattr(pendencia, 'restituicao', None))
+    return rows
 
 
 @login_required(login_url='login')
@@ -352,6 +450,7 @@ def venda_detalhe(request, pk):
             'cancelamento_restituicao': cancelamento_restituicao,
             'devolucoes_pendentes': devolucoes_pendentes,
             'trocas': trocas,
+            'resumo_reversoes': _resumo_reversoes(venda, recebimento),
         },
     )
 
@@ -390,6 +489,7 @@ def venda_comprovante(request, pk):
             'recebimento': recebimento,
             'trocas': trocas,
             'trocas_comprovante': trocas_comprovante,
+            'resumo_reversoes': _resumo_reversoes(venda, recebimento),
         },
     )
 

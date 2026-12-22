@@ -54,11 +54,12 @@
         {% if recebimento %}
         <section class="cash-receipt-summary" aria-labelledby="cash-receipt-heading">
             <h3 id="cash-receipt-heading">Recebimento da sessão #{{ recebimento.sessao_id }}</h3>
-            <ul>{% for pagamento in recebimento.pagamentos.all %}<li>{{ pagamento.get_forma_display }}: R$ {{ pagamento.valor_aplicado|floatformat:2 }}{% if pagamento.forma == 'DINHEIRO' %} · entregue R$ {{ pagamento.valor_entregue|floatformat:2 }} · troco R$ {{ pagamento.troco|floatformat:2 }}{% endif %}</li>{% empty %}<li>Sem cobrança</li>{% endfor %}</ul>
+            <ul>{% for pagamento in recebimento.pagamentos.all %}<li>{{ pagamento.get_forma_display }}: R$ {{ pagamento.valor_aplicado|floatformat:'2g' }}{% if pagamento.forma == 'DINHEIRO' %} · entregue R$ {{ pagamento.valor_entregue|floatformat:2 }} · troco R$ {{ pagamento.troco|floatformat:2 }}{% elif pagamento.cotacao_cartao %} · {% include 'venda_cotacao_cartao.html' with cartao=pagamento.cotacao_cartao only %}{% endif %}</li>{% empty %}<li>Sem cobrança</li>{% endfor %}</ul>
         </section>
         {% endif %}
     </section>
 
+    {% include 'resumo_reversoes_venda.html' %}
     {% if trocas %}
     <section class="surface-section exchange-history" aria-labelledby="exchange-history-heading">
         <div class="section-heading-row">
@@ -75,7 +76,7 @@
                 <p class="section-help">{{ troca.motivo }}</p>
             </div>
             <div class="exchange-history-result">
-                {% if troca.diferenca > 0 %}<strong>Recebido R$ {{ troca.diferenca|floatformat:2 }}</strong>{% elif troca.diferenca < 0 %}<strong>Restituído R$ {{ troca.diferenca|floatformat:2 }}</strong>{% else %}<strong>Troca direta</strong>{% endif %}
+                {% if troca.diferenca > 0 %}<strong>Recebido R$ {{ troca.diferenca|floatformat:2 }}</strong>{% elif troca.diferenca < 0 and resumo_reversoes %}<strong>Diferença a favor do cliente</strong>{% elif troca.diferenca < 0 %}<strong>Restituído R$ {{ troca.diferenca|floatformat:2 }}</strong>{% else %}<strong>Troca direta</strong>{% endif %}
                 <small>Sessão #{{ troca.sessao_id }}</small>
             </div>
         </article>
@@ -97,7 +98,7 @@
                 <h3>Cancelamento #{{ cancelamento_pendente.cancelamento_id }}</h3>
                 <p>R$ {{ cancelamento_pendente.valor_total|floatformat:2 }} · sessão de origem #{{ cancelamento_pendente.sessao_origem_id }}</p>
             </div>
-            {% if cancelamento_restituicao %}
+            {% if cancelamento_restituicao and resumo_reversoes %}<p>Registrado no Caixa · veja os valores da restituição acima.</p>{% elif cancelamento_restituicao %}
                 <p class="refund-complete">Restituído na sessão #{{ cancelamento_restituicao.sessao_id }}</p>
             {% elif is_manager %}
                 <a class="btn btn-primary" href="{% url 'caixa:restituir_cancelamento' cancelamento_pendente.pk %}">Registrar restituição</a>
@@ -112,7 +113,7 @@
                 <h3>Devolução #{{ row.pendencia.devolucao_id }}</h3>
                 <p>R$ {{ row.pendencia.valor_total|floatformat:2 }} · sessão de origem #{{ row.pendencia.sessao_origem_id }}</p>
             </div>
-            {% if row.restituicao %}
+            {% if row.restituicao and resumo_reversoes %}<p>Registrado no Caixa · veja os valores da restituição acima.</p>{% elif row.restituicao %}
                 <p class="refund-complete">Restituído na sessão #{{ row.restituicao.sessao_id }}</p>
             {% elif is_manager %}
                 <a class="btn btn-primary" href="{% url row.url_name row.pendencia.pk %}">Registrar restituição</a>

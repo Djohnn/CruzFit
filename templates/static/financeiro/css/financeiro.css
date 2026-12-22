@@ -75,3 +75,24 @@
 .finance-category-dialog h2, .finance-original h2 { font-size: 1.25rem; }
 .finance-category-error { margin: .75rem 0 0; color: #ff9f9f; }
 .finance-contract-dates { display: grid; grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr)); gap: .375rem 1rem; margin: 0; padding-left: 1.5rem; }
+
+@media print {
+    .monthly-cash-table { overflow: visible; }
+    .monthly-cash-table .finance-table { table-layout: fixed; width: 100%; min-width: 0; }
+    .monthly-cash-table .finance-table :is(td, th) {
+        padding: 1.2mm .6mm; font-size: 8pt; letter-spacing: normal;
+        overflow-wrap: anywhere; white-space: normal;
+    }
+    .monthly-cash-table th:first-child { width: 13%; }
+    .monthly-cash-table th:last-child { width: 17%; }
+}
+
+@media screen {
+    .finance-settlement-row[id] {
+        scroll-margin-top: calc(var(--sidebar-toolbar-height, 64px) + 1rem);
+    }
+    .finance-settlement-row:target {
+        outline: 2px solid currentColor;
+        outline-offset: 2px;
+    }
+}

@@ -178,7 +178,7 @@
                 <div><dt>Recebimento</dt><dd>R$ {{ recebimento.valor_total|floatformat:2 }}</dd></div>
             {% else %}<div><dt>Pagamento</dt><dd>{{ venda.get_forma_pagamento_display }}</dd></div>{% endif %}
         </dl>
-        {% if recebimento %}<section aria-labelledby="receipt-payments-heading"><h2 id="receipt-payments-heading">Formas recebidas</h2><ul class="receipt-payments">{% for pagamento in recebimento.pagamentos.all %}<li><strong>{{ pagamento.get_forma_display }}{% if pagamento.modalidade_cartao %} · {{ pagamento.get_modalidade_cartao_display }}{% endif %}</strong><dl class="receipt-payment-values"><div><dt>Aplicado</dt><dd>R$ {{ pagamento.valor_aplicado|floatformat:2 }}</dd></div>{% if pagamento.forma == 'DINHEIRO' %}<div><dt>Entregue</dt><dd>R$ {{ pagamento.valor_entregue|floatformat:2 }}</dd></div><div><dt>Troco</dt><dd>R$ {{ pagamento.troco|floatformat:2 }}</dd></div>{% endif %}</dl></li>{% empty %}<li>Sem cobrança</li>{% endfor %}</ul></section>{% endif %}
+        {% if recebimento %}<section aria-labelledby="receipt-payments-heading"><h2 id="receipt-payments-heading">Formas recebidas</h2><ul class="receipt-payments">{% for pagamento in recebimento.pagamentos.all %}<li><strong>{{ pagamento.get_forma_display }}{% if pagamento.modalidade_cartao %} · {{ pagamento.get_modalidade_cartao_display }}{% endif %}</strong><dl class="receipt-payment-values"><div><dt>Aplicado</dt><dd>R$ {{ pagamento.valor_aplicado|floatformat:2 }}</dd></div>{% if pagamento.cotacao_cartao %}<div><dt>Valor cobrado no cartão</dt><dd>R$ {{ pagamento.cotacao_cartao.bruto|floatformat:"2g" }}</dd></div><div><dt>{{ pagamento.cotacao_cartao.bandeira|upper }} · {{ pagamento.cotacao_cartao.quantidade }}x</dt><dd>{% for valor in pagamento.cotacao_cartao.parcelas %}R$ {{ valor|floatformat:"2g" }}{% if not forloop.last %} + {% endif %}{% endfor %}</dd></div>{% endif %}{% if pagamento.forma == 'DINHEIRO' %}<div><dt>Entregue</dt><dd>R$ {{ pagamento.valor_entregue|floatformat:2 }}</dd></div><div><dt>Troco</dt><dd>R$ {{ pagamento.troco|floatformat:2 }}</dd></div>{% endif %}</dl></li>{% empty %}<li>Sem cobrança</li>{% endfor %}</ul></section>{% endif %}
         {% if trocas_comprovante %}
         <section class="receipt-exchanges" aria-labelledby="receipt-exchanges-heading">
             <h2 id="receipt-exchanges-heading">Trocas vinculadas</h2>
@@ -188,7 +188,7 @@
                 <p>Crédito R$ {{ row.troca.credito_total|floatformat:2 }} · substitutos R$ {{ row.troca.valor_novos|floatformat:2 }}</p>
                 <table class="receipt-table"><thead><tr><th>Retorno</th><th>Qtd.</th><th>Crédito</th></tr></thead><tbody>{% for item in row.troca.itens_origem.all %}<tr><td>{{ item.produto.nome }}</td><td>{{ item.quantidade|floatformat:2 }}</td><td>R$ {{ item.credito_total|floatformat:2 }}</td></tr>{% endfor %}</tbody></table>
                 <ul class="receipt-payments">{% for item in row.troca.itens_destino.all %}<li><strong>Substituto</strong> {{ item.produto.nome }} · {{ item.quantidade|floatformat:2 }} · R$ {{ item.total|floatformat:2 }}</li>{% endfor %}</ul>
-                {% if row.troca.diferenca > 0 %}<p><strong>Diferença recebida: R$ {{ row.valor_diferenca|floatformat:2 }}</strong></p>{% elif row.troca.diferenca < 0 %}<p><strong>Diferença restituída: R$ {{ row.valor_diferenca|floatformat:2 }}</strong></p>{% else %}<p><strong>Troca direta · sem diferença financeira</strong></p>{% endif %}
+                {% if row.troca.diferenca > 0 %}<p><strong>Diferença recebida: R$ {{ row.valor_diferenca|floatformat:2 }}</strong></p>{% elif row.troca.diferenca < 0 and resumo_reversoes %}<p>Diferença comercial a favor do cliente: R$ {{ row.valor_diferenca|floatformat:"2g" }}</p>{% elif row.troca.diferenca < 0 %}<p><strong>Diferença restituída: R$ {{ row.valor_diferenca|floatformat:2 }}</strong></p>{% else %}<p><strong>Troca direta · sem diferença financeira</strong></p>{% endif %}
                 {% if row.recebimento %}
                 <section aria-labelledby="receipt-exchange-receipt-{{ row.troca.pk }}">
                     <h4 id="receipt-exchange-receipt-{{ row.troca.pk }}">Recebimento da troca</h4>
@@ -208,7 +208,7 @@
                     </ul>
                     <p><strong>Total recebido R$ {{ row.recebimento.valor_total|floatformat:2 }}</strong></p>
                 </section>
-                {% elif row.restituicao %}
+                {% elif row.restituicao and not resumo_reversoes %}
                 <section aria-labelledby="receipt-exchange-refund-{{ row.troca.pk }}">
                     <h4 id="receipt-exchange-refund-{{ row.troca.pk }}">Restituição da troca</h4>
                     <ul class="receipt-payments">
@@ -223,6 +223,7 @@
             {% endfor %}
         </section>
         {% endif %}
+        {% include 'resumo_reversoes_venda.html' %}
         <footer class="receipt-footer">Responsável: {{ venda.responsavel.get_full_name|default:venda.responsavel.username }}</footer>
     </article>
 </main>

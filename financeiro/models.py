@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import date, timedelta
 from decimal import Decimal
 
 from django.conf import settings
@@ -351,6 +352,13 @@ class RecebivelCartao(models.Model):
 
 
     @property
+    def data_prevista_deposito(self) -> date | None:
+        cotacao = getattr(self.pagamento_efetivo, 'cotacao_cartao', None)
+        if cotacao and cotacao.get('quantidade') in (2, 3, 4):
+            return self.data_aprovacao + timedelta(days=30)
+        return None
+
+    @property
     def valor_pendente(self) -> Decimal:
         refunded = self.estornos_recebimento.filter(lancamento__isnull=True).aggregate(total=Sum('valor'))['total'] or Decimal('0.00')
         return (self.valor_bruto - refunded).quantize(Decimal('0.01'))
@@ -459,6 +467,26 @@ class LiquidacaoCartao(models.Model):
 
     def __str__(self):
         return f'Parcela liquidada #{self.recebivel_id}'
+
+
+class ConferenciaRestituicaoCartao(models.Model):
+    recebivel = models.ForeignKey(RecebivelCartao, on_delete=models.PROTECT)
+    saida_alternativa = models.OneToOneField(LancamentoFinanceiro, null=True, on_delete=models.PROTECT)
+    pagamento_venda = models.OneToOneField('caixa.PagamentoRestituicao', null=True, on_delete=models.PROTECT)
+    pagamento_troca = models.OneToOneField('caixa.PagamentoRestituicaoTroca', null=True, on_delete=models.PROTECT)
+    base = models.DecimalField(max_digits=12, decimal_places=2)
+    total = models.DecimalField(max_digits=12, decimal_places=2)
+    referencia = models.CharField(max_length=120, blank=True)
+    estorno = models.OneToOneField('EstornoRecebimentoCartao', null=True, on_delete=models.PROTECT)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                check=(models.Q(pagamento_venda__isnull=False, pagamento_troca__isnull=True)
+                       | models.Q(pagamento_venda__isnull=True, pagamento_troca__isnull=False)),
+                name='fin_conferencia_origem_unica',
+            ),
+        ]
 
 
 class EstornoRecebimentoCartao(models.Model):
