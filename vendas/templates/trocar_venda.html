@@ -56,7 +56,7 @@
                     <span class="exchange-source-check">
                         <input type="checkbox" name="item_venda" value="{{ row.item.pk }}" {% if row.selected %}checked{% endif %}>
                         <span>
-                            <strong>{{ row.item.produto.nome }}</strong>
+                            <strong>{{ row.item.produto.variacao_com_modelo_label }}</strong>
                             <small>Vendido: {{ row.item.quantidade|floatformat:2 }} · R$ {{ row.item.preco_unitario|floatformat:2 }}</small>
                         </span>
                     </span>

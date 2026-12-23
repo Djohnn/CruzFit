@@ -150,6 +150,13 @@ class Produto(models.Model):
         return f'{self.nome} — ' + ' · '.join(values) if values else self.nome
 
     @property
+    def variacao_com_modelo_label(self) -> str:
+        modelo = self.modelo or (self.ficha.modelo if self.ficha_id else '')
+        if modelo:
+            return f'{self.variacao_label} · Modelo: {modelo}'
+        return self.variacao_label
+
+    @property
     def ficha_total(self):
         if self.ficha_id is None:
             return self.quantidade

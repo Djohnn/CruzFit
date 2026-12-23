@@ -481,7 +481,7 @@ def previsualizar_troca(
             source_preview.append(TrocaPreviewLine(
                 item_id=item.pk,
                 product_id=item.produto_id,
-                product_name=item.produto.nome,
+                product_name=item.produto.variacao_com_modelo_label,
                 quantity=quantity,
                 unit_price=item.preco_unitario,
                 credit_total=credit,
@@ -510,7 +510,7 @@ def previsualizar_troca(
             total = (product.preco_venda * quantity).quantize(TWO_PLACES)
             destination_preview.append(TrocaDestinationLine(
                 product_id=product.pk,
-                product_name=product.nome,
+                product_name=product.variacao_com_modelo_label,
                 quantity=quantity,
                 unit_price=product.preco_venda,
                 total=total,
