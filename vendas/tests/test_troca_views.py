@@ -220,6 +220,49 @@ class TrocaViewTests(TestCase):
         self.assertContains(response, 'R$ 10,00')
         self.assertContains(response, 'Total recebido R$ 30,00')
 
+    def test_receipt_shows_model_color_and_size_for_return_and_substitute(self):
+        self.original.modelo = 'Legging com bolso R10'
+        self.original.cor = 'Terracota'
+        self.original.tamanho = 'G'
+        self.original.save()
+        self.equal_substitute.modelo = 'Legging com bolso R10'
+        self.equal_substitute.cor = 'Marsala'
+        self.equal_substitute.tamanho = 'GG'
+        self.equal_substitute.save()
+        troca = self._confirm_exchange(
+            sale=self.sale,
+            substitute=self.equal_substitute,
+            key='troca-ui-comprovante-variantes',
+            reason='Comprovante deve identificar variantes',
+        )
+
+        response = self.client.get(
+            reverse('vendas:venda_comprovante', args=[troca.venda_id]),
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'Cor: Terracota')
+        self.assertContains(response, 'Tamanho: G')
+        self.assertContains(response, 'Modelo: Legging com bolso R10')
+        self.assertContains(response, 'Cor: Marsala')
+        self.assertContains(response, 'Tamanho: GG')
+        self.assertContains(response, 'receipt-exchange-items')
+        self.assertContains(response, '<th scope="col">Item da troca</th>', html=True)
+        self.assertContains(response, '<th scope="col">Qtd.</th>', html=True)
+        self.assertContains(response, '<th scope="col">Valor</th>', html=True)
+        self.assertContains(response, '<strong>Retorno</strong>', html=True)
+        self.assertContains(response, '<strong>Substituto</strong>', html=True)
+        self.assertContains(
+            response,
+            '<tr><td><strong>Retorno</strong> Original UI — Cor: Terracota · Tamanho: G · Modelo: Legging com bolso R10</td><td>1,00</td><td>R$ 100,00</td></tr>',
+            html=True,
+        )
+        self.assertContains(
+            response,
+            '<tr><td><strong>Substituto</strong> Substituto igual UI — Cor: Marsala · Tamanho: GG · Modelo: Legging com bolso R10</td><td>1,00</td><td>R$ 100,00</td></tr>',
+            html=True,
+        )
+
     def test_receipt_renders_persisted_exchange_refund_forms_and_total(self):
         sale = finalizar_venda(
             actor=self.manager,

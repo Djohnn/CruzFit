@@ -471,7 +471,7 @@ def venda_comprovante(request, pk):
         'pagamentos',
     ).first()
     trocas = VendaTroca.objects.filter(venda=venda).prefetch_related(
-        'itens_origem__produto', 'itens_destino__produto',
+        'itens_origem__produto__ficha', 'itens_destino__produto__ficha',
         'recebimento_troca__pagamentos',
         'restituicao_troca__pagamentos__pagamento_original',
     )

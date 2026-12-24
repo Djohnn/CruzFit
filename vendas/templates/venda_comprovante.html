@@ -96,6 +96,26 @@
                 color: #000;
             }
 
+            .receipt-exchange-items {
+                table-layout: fixed;
+            }
+
+            .receipt-exchange-items th:first-child,
+            .receipt-exchange-items td:first-child {
+                width: 55%;
+                overflow-wrap: anywhere;
+            }
+
+            .receipt-exchange-items th:nth-child(2),
+            .receipt-exchange-items td:nth-child(2) {
+                width: 15%;
+            }
+
+            .receipt-exchange-items th:nth-child(3),
+            .receipt-exchange-items td:nth-child(3) {
+                width: 30%;
+            }
+
             .receipt-table small,
             .receipt-totals div,
             .receipt-footer {
@@ -186,8 +206,17 @@
             <article>
                 <h3>Troca #{{ row.troca.pk }} · {{ row.troca.criada_em|date:"d/m/Y H:i" }}</h3>
                 <p>Crédito R$ {{ row.troca.credito_total|floatformat:2 }} · substitutos R$ {{ row.troca.valor_novos|floatformat:2 }}</p>
-                <table class="receipt-table"><thead><tr><th>Retorno</th><th>Qtd.</th><th>Crédito</th></tr></thead><tbody>{% for item in row.troca.itens_origem.all %}<tr><td>{{ item.produto.nome }}</td><td>{{ item.quantidade|floatformat:2 }}</td><td>R$ {{ item.credito_total|floatformat:2 }}</td></tr>{% endfor %}</tbody></table>
-                <ul class="receipt-payments">{% for item in row.troca.itens_destino.all %}<li><strong>Substituto</strong> {{ item.produto.nome }} · {{ item.quantidade|floatformat:2 }} · R$ {{ item.total|floatformat:2 }}</li>{% endfor %}</ul>
+                <table class="receipt-table receipt-exchange-items">
+                    <thead><tr><th scope="col">Item da troca</th><th scope="col">Qtd.</th><th scope="col">Valor</th></tr></thead>
+                    <tbody>
+                    {% for item in row.troca.itens_origem.all %}
+                        <tr><td><strong>Retorno</strong> {{ item.produto.variacao_com_modelo_label }}</td><td>{{ item.quantidade|floatformat:2 }}</td><td>R$ {{ item.credito_total|floatformat:2 }}</td></tr>
+                    {% endfor %}
+                    {% for item in row.troca.itens_destino.all %}
+                        <tr><td><strong>Substituto</strong> {{ item.produto.variacao_com_modelo_label }}</td><td>{{ item.quantidade|floatformat:2 }}</td><td>R$ {{ item.total|floatformat:2 }}</td></tr>
+                    {% endfor %}
+                    </tbody>
+                </table>
                 {% if row.troca.diferenca > 0 %}<p><strong>Diferença recebida: R$ {{ row.valor_diferenca|floatformat:2 }}</strong></p>{% elif row.troca.diferenca < 0 and resumo_reversoes %}<p>Diferença comercial a favor do cliente: R$ {{ row.valor_diferenca|floatformat:"2g" }}</p>{% elif row.troca.diferenca < 0 %}<p><strong>Diferença restituída: R$ {{ row.valor_diferenca|floatformat:2 }}</strong></p>{% else %}<p><strong>Troca direta · sem diferença financeira</strong></p>{% endif %}
                 {% if row.recebimento %}
                 <section aria-labelledby="receipt-exchange-receipt-{{ row.troca.pk }}">
